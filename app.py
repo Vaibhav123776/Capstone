@@ -46,9 +46,9 @@ st.markdown("""
   [data-testid="stMetricValue"], [data-testid="stMetricDelta"] { color: #172b4d !important; }
   [data-testid="stSidebar"] { background: #10233f; }
   [data-testid="stSidebar"] * { color: #f4f7fb; }
-  [data-testid="stSidebar"] [data-testid="stAlert"] {
-      background: #223954 !important; border: 1px solid #496581 !important; }
-  [data-testid="stSidebar"] [data-testid="stAlert"] * { color: #f4f7fb !important; }
+  .sidebar-notice { background:#223954; border:1px solid #496581; color:#f4f7fb;
+      padding:12px 14px; border-radius:10px; line-height:1.5; }
+  .sidebar-notice strong { color:#ffffff; }
   .hero { background: linear-gradient(110deg,#10233f,#1767a5); color:white;
           padding:1.4rem 1.7rem; border-radius:14px; margin-bottom:1rem; }
   .hero h1 { margin:0; font-size:1.8rem; }
@@ -848,7 +848,11 @@ def full_main():
     st.sidebar.caption("SIH25022 · Simulated decision-support environment")
     page = st.sidebar.radio("Control-room pages", pages)
     st.sidebar.divider()
-    st.sidebar.error("SIMULATION ONLY · No signalling or real train movement control")
+    st.sidebar.markdown(
+        '<div class="sidebar-notice"><strong>SIMULATION ONLY</strong><br>'
+        'No signalling or real train movement control.</div>',
+        unsafe_allow_html=True,
+    )
     st.sidebar.caption(f"SQLite file: {__import__('config.settings', fromlist=['PROJECT_ROOT']).PROJECT_ROOT / 'data' / 'railway.db'}")
     st.markdown(f'<div class="hero"><h1>{page}</h1><p>Railway Traffic Management · Simulated data</p></div>', unsafe_allow_html=True)
     dispatch = {
