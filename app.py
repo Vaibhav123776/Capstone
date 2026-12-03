@@ -46,6 +46,9 @@ st.markdown("""
   [data-testid="stMetricValue"], [data-testid="stMetricDelta"] { color: #172b4d !important; }
   [data-testid="stSidebar"] { background: #10233f; }
   [data-testid="stSidebar"] * { color: #f4f7fb; }
+  [data-testid="stSidebar"] [data-testid="stAlert"] {
+      background: #223954 !important; border: 1px solid #496581 !important; }
+  [data-testid="stSidebar"] [data-testid="stAlert"] * { color: #f4f7fb !important; }
   .hero { background: linear-gradient(110deg,#10233f,#1767a5); color:white;
           padding:1.4rem 1.7rem; border-radius:14px; margin-bottom:1rem; }
   .hero h1 { margin:0; font-size:1.8rem; }
