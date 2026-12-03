@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 
 from database.db import SessionLocal
-from database.models import Platform, RailwaySection, Schedule, Station, Train, WeatherRecord
+from database.models import Platform, RailwaySection, Schedule, SectionReservation, Station, Train, TrainPosition, WeatherRecord
 
 BASE_TIME = datetime(2026, 12, 3, 8, 0)
 STATIONS = [
@@ -22,6 +22,8 @@ CATEGORIES = ["Superfast", "Express", "Passenger", "Freight"]
 def seed_database():
     with SessionLocal() as session:
         if session.scalar(select(Station.id).limit(1)) is not None:
+            _seed_section_reservations(session)
+            _seed_train_positions(session)
             return
         stations = [Station(code=code, name=name, latitude=lat, longitude=lon) for code, name, lat, lon in STATIONS]
         session.add_all(stations)
@@ -61,6 +63,44 @@ def seed_database():
             session.add(WeatherRecord(station_id=stations[station_idx].id, condition=condition,
                 visibility_km=visibility, rainfall_mm=rain, impact_buffer_minutes=buffer))
         session.commit()
+        _seed_section_reservations(session)
+        _seed_train_positions(session)
+
+
+def _seed_section_reservations(session):
+    if session.scalar(select(SectionReservation.id).limit(1)) is not None:
+        return
+    sections = session.scalars(select(RailwaySection).order_by(RailwaySection.id)).all()
+    trains = session.scalars(select(Train).order_by(Train.number)).all()
+    if not sections or not trains:
+        return
+    for index, train in enumerate(trains):
+        section = sections[0] if index < 2 else sections[(index - 2) % len(sections)]
+        enter = BASE_TIME + timedelta(minutes=(0 if index < 2 else (index - 2) * 3))
+        # Deliberately overlap the first two entries on a single-capacity sample section.
+        leave = enter + timedelta(minutes=22 if index == 0 else 18)
+        session.add(SectionReservation(train_id=train.id, section_id=section.id,
+            track_number=1,
+            entry_time=enter, exit_time=leave, direction="forward" if index % 2 == 0 else "reverse"))
+    session.commit()
+
+
+def _seed_train_positions(session):
+    if session.scalar(select(TrainPosition.id).limit(1)) is not None:
+        return
+    running = session.scalars(select(Train).where(Train.status == "running")).all()
+    reservations = {r.train_id:r for r in session.scalars(select(SectionReservation)).all()}
+    sections = {s.id:s for s in session.scalars(select(RailwaySection)).all()}
+    stations = {s.id:s for s in session.scalars(select(Station)).all()}
+    for train in running:
+        reservation = reservations.get(train.id)
+        section = sections.get(reservation.section_id) if reservation else None
+        if section:
+            a,b=stations[section.from_station_id],stations[section.to_station_id]
+            session.add(TrainPosition(train_id=train.id, section_id=section.id,
+                latitude=(a.latitude+b.latitude)/2, longitude=(a.longitude+b.longitude)/2,
+                speed_kmph=train.speed_kmph))
+    session.commit()
 
 
 if __name__ == "__main__":

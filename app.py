@@ -1,13 +1,37 @@
 """Streamlit control-room dashboard for the simulated railway network."""
+from datetime import datetime, timedelta
+import logging
 import pandas as pd
 import plotly.express as px
+import folium
 import streamlit as st
+from streamlit_folium import st_folium
 from sqlalchemy import func, select
 
 from database.db import SessionLocal
 from database.init_db import initialize_database
 from database.models import Platform, RailwaySection, Schedule, Station, Train, WeatherRecord
+from database.models import Conflict, Notification, OptimizationResult, OperatorDecision, SectionReservation, SimulationRun
 from database.seed_data import seed_database
+from ai_models.congestion_model import FEATURES, predict_congestion, train_and_evaluate
+from modules.dwell_time_optimization.analytics import summarize_dwell
+from modules.simulation.engine import simulate_schedule
+from modules.train_priority.scheduler import rank_trains
+from modules.weather_management.impact import weather_impact
+from optimization.route_finder import dijkstra_route
+from services.analytics_service import (dashboard_metrics, dwell_metrics, optimize_platform_schedule,
+    route_recommendation, section_loads, weather_records, what_if_data, what_if_section_reservations)
+from services.conflict_service import detect_conflicts, list_conflicts, resolve_conflict
+from services.notification_service import list_notifications, refresh_environment_alerts, resolve_notification
+from services.notification_service import notify_once
+from services.railway_service import (OperationError, assign_platform, change_schedule_dwell,
+    create_platform, create_section, create_section_reservation, create_station, create_train,
+    delete_train, list_platforms, list_schedules, list_sections, list_section_reservations,
+    list_stations, list_trains, record_operator_decision, record_section_entry,
+    record_section_exit, list_train_positions, update_platform_status, update_schedule, update_section, update_train, update_weather)
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger(__name__)
 
 
 st.set_page_config(page_title="Railway Traffic Control", page_icon="🚆", layout="wide")
@@ -31,6 +55,8 @@ def prepare_database():
     """Create and seed a fresh local/cloud instance once per app process."""
     initialize_database()
     seed_database()
+    detect_conflicts()
+    refresh_environment_alerts()
 
 
 prepare_database()
@@ -175,5 +201,623 @@ def main():
         st.caption("Weather buffers are decision-support examples. They are not speed or movement instructions.")
 
 
+def _action(callable_, success="Saved."):
+    try:
+        result = callable_()
+        st.success(success)
+        return result
+    except OperationError as exc:
+        logger.info("Action rejected by validation: %s", exc)
+        st.error(str(exc))
+    except Exception:
+        logger.exception("Unexpected action failure")
+        st.error("Action failed unexpectedly. Check the Streamlit terminal or cloud logs for details.")
+    return None
+
+
+def _write_decision(kind, recommendation, decision, notes=""):
+    return record_operator_decision(recommendation_type=kind,
+        recommendation=recommendation, decision=decision, notes=notes)
+
+
+def _render_overview():
+    metrics = dashboard_metrics()
+    cards = [("Active trains", metrics["active_trains"]), ("Sections", metrics["sections"]),
+        ("Stations", metrics["stations"]), ("Available platforms", metrics["available_platforms"]),
+        ("Occupied sections", metrics["occupied_sections"]), ("Delayed trains", metrics["delayed_trains"]),
+        ("Open conflicts", metrics["active_conflicts"]),
+        ("Open notifications", metrics["unresolved_notifications"]), ("Average delay (min)", metrics["average_delay"]),
+        ("Section exits (last hour)", metrics["section_exits_last_hour"])]
+    for start in range(0, len(cards), 3):
+        cols = st.columns(3)
+        for col, (label, value) in zip(cols, cards[start:start+3]):
+            col.metric(label, value)
+    trains = list_trains()
+    left, right = st.columns([1, 1.5])
+    if trains:
+        counts = pd.DataFrame(trains).groupby("category", as_index=False).size().rename(columns={"size": "Trains"})
+        left.plotly_chart(px.pie(counts, names="category", values="Trains", hole=.5,
+            color_discrete_sequence=["#1767a5", "#3b82c4", "#71a9d8", "#f3a847"]), use_container_width=True)
+        right.subheader("Train status")
+        right.plotly_chart(px.histogram(pd.DataFrame(trains), x="status", color="category", barmode="group"), use_container_width=True)
+        st.subheader("Latest train records")
+        st.dataframe(pd.DataFrame(trains).drop(columns=["id", "source_station_id"], errors="ignore").head(15), hide_index=True, use_container_width=True)
+    if st.button("Refresh conflict and environmental alerts", type="primary"):
+        _action(lambda: (detect_conflicts(), refresh_environment_alerts()), "Conflict checks and deduplicated alerts refreshed.")
+    st.caption("All data on this demonstration build is simulated. Recommendations do not control railway signalling or train movement.")
+
+
+def _render_train_monitoring():
+    trains = list_trains()
+    if not trains:
+        st.info("No train records.")
+        return
+    df = pd.DataFrame(trains)
+    statuses = st.multiselect("Status filter", sorted(df.status.unique()), default=sorted(df.status.unique()))
+    st.dataframe(df[df.status.isin(statuses)][["number", "name", "category", "source", "destination", "status", "speed_kmph", "delay_minutes", "priority", "is_emergency"]],
+        hide_index=True, use_container_width=True)
+    options = {f"{r['number']} · {r['name']}": r for r in trains}
+    selection = st.selectbox("Inspect train", list(options))
+    selected = options[selection]
+    st.info(f"{selected['source']} → {selected['destination']} | {selected['status']} | {selected['delay_minutes']} min delay | priority {selected['priority']}")
+    stations = list_stations()
+    station_map = {f"{s['code']} · {s['name']}": s["id"] for s in stations}
+    label_by_id = {s["id"]: f"{s['code']} · {s['name']}" for s in stations}
+    with st.expander("Edit train details and schedule state"):
+        with st.form("edit_train_form"):
+            name = st.text_input("Train name", selected["name"])
+            category = st.selectbox("Category", ["Emergency", "Superfast", "Express", "Passenger", "Freight"],
+                index=["Emergency", "Superfast", "Express", "Passenger", "Freight"].index(selected["category"]) if selected["category"] in ["Emergency", "Superfast", "Express", "Passenger", "Freight"] else 1)
+            c1,c2,c3 = st.columns(3)
+            source = c1.selectbox("Source", list(station_map), index=list(station_map).index(label_by_id[selected["source_station_id"]]))
+            destination = c2.selectbox("Destination", list(station_map), index=list(station_map).index(label_by_id[selected["destination_station_id"]]))
+            status = c3.selectbox("Status", ["scheduled", "running", "delayed", "completed", "cancelled"], index=["scheduled", "running", "delayed", "completed", "cancelled"].index(selected["status"]) if selected["status"] in ["scheduled", "running", "delayed", "completed", "cancelled"] else 0)
+            c4,c5,c6 = st.columns(3)
+            priority = c4.selectbox("Priority", [1,2,3,4,5], index=min(4,max(0,selected["priority"]-1)))
+            delay = c5.number_input("Delay minutes", min_value=0, max_value=1440, value=selected["delay_minutes"])
+            speed = c6.number_input("Speed km/h (simulated)", min_value=0.0, max_value=250.0, value=float(selected["speed_kmph"]), step=5.0)
+            emergency = st.checkbox("Emergency priority override", value=selected["is_emergency"])
+            if st.form_submit_button("Save train changes"):
+                _action(lambda: (update_train(selected["id"], name=name, category=category,
+                    source_station_id=station_map[source], destination_station_id=station_map[destination],
+                    status=status, priority=priority, delay_minutes=delay, speed_kmph=speed,
+                    is_emergency=emergency), detect_conflicts(), refresh_environment_alerts()),
+                    "Train updated; related alerts refreshed.")
+        with st.form("delete_train_form"):
+            confirm_delete = st.checkbox(f"Confirm deletion of train {selected['number']} and its attached demo records")
+            if st.form_submit_button("Delete selected train"):
+                if confirm_delete:
+                    _action(lambda: (delete_train(selected["id"]), detect_conflicts(), refresh_environment_alerts()),
+                        "Train and attached schedules removed; related alerts refreshed.")
+                else:
+                    st.warning("Check the confirmation box before deleting.")
+    with st.expander("Add a train"):
+        with st.form("create_train_form"):
+            number = st.text_input("Train number")
+            name = st.text_input("New train name")
+            c1,c2,c3 = st.columns(3)
+            category = c1.selectbox("New train category", ["Emergency", "Superfast", "Express", "Passenger", "Freight"])
+            source = c2.selectbox("New train source", list(station_map))
+            destination = c3.selectbox("New train destination", list(station_map), index=1 if len(station_map)>1 else 0)
+            priority = st.selectbox("Initial priority (1 highest)", [1,2,3,4,5], index=2)
+            emergency = st.checkbox("Flag as emergency")
+            if st.form_submit_button("Create simulated train"):
+                _action(lambda: create_train(number=number,name=name,category=category,
+                    source_station_id=station_map[source], destination_station_id=station_map[destination],
+                    priority=priority,is_emergency=emergency), "Train added to SQLite.")
+    reservations = [r for r in list_section_reservations() if r["train_id"] == selected["id"]]
+    if reservations:
+        st.dataframe(pd.DataFrame(reservations).drop(columns=["train_id"], errors="ignore"), hide_index=True, use_container_width=True)
+        planned = [r for r in reservations if r["status"] == "planned"]
+        active = [r for r in reservations if r["status"] == "in_section"]
+        c1, c2 = st.columns(2)
+        if planned and c1.button("Record simulated section entry"):
+            _action(lambda: record_section_entry(planned[0]["id"]), "Simulated entry event recorded.")
+        if active and c2.button("Record simulated section exit"):
+            _action(lambda: record_section_exit(active[0]["id"]), "Simulated exit event recorded.")
+    st.caption("Movement buttons record simulated events only; they are not connected to signalling.")
+
+
+def _render_section_traffic():
+    st.subheader("Declared capacity and reservation load")
+    loads = section_loads()
+    st.dataframe(pd.DataFrame(loads).rename(columns={"code": "Section", "from_station": "From", "to_station": "To",
+        "distance_km": "Distance km", "capacity": "Capacity", "tracks": "Tracks", "headway_minutes": "Headway min",
+        "direction": "Direction", "is_available": "Available", "reserved_trains": "Peak concurrent reservations",
+        "reservation_count": "Total reservations", "load_ratio": "Peak / capacity",
+        "train_numbers": "Trains", "bottleneck": "At declared capacity"}), hide_index=True, use_container_width=True)
+    st.subheader("Section reservation requests")
+    stations, sections, trains = list_stations(), list_sections(), list_trains()
+    reservations = list_section_reservations()
+    st.dataframe(pd.DataFrame(reservations), hide_index=True, use_container_width=True)
+    current_sections = list_sections()
+    if current_sections:
+        with st.expander("Update section capacity and availability"):
+            section_map = {f"{s['code']} · {s['from_station']} → {s['to_station']}":s for s in current_sections}
+            with st.form("section_update_form"):
+                selection = st.selectbox("Section to update", list(section_map))
+                current = section_map[selection]
+                c1,c2,c3,c4 = st.columns(4)
+                capacity = c1.number_input("Declared capacity", min_value=1, max_value=20, value=current["capacity"])
+                tracks = c2.number_input("Physical track count", min_value=1, max_value=10, value=current["tracks"])
+                headway = c3.number_input("Minimum headway min", min_value=1, max_value=180, value=current["headway_minutes"])
+                available = c4.checkbox("Available", value=current["is_available"])
+                if st.form_submit_button("Save section settings"):
+                    _action(lambda: update_section(current["id"],capacity=capacity,tracks=tracks,
+                        headway_minutes=headway,is_available=available),
+                        "Section settings updated. Re-run conflict and route checks.")
+    with st.form("section_reservation_form"):
+        train_labels = {f"{t['number']} · {t['name']}": t for t in trains}
+        section_labels = {f"{s['code']} · {s['from_station']} → {s['to_station']}": s for s in sections if s["is_available"]}
+        train_label = st.selectbox("Train requesting section", list(train_labels))
+        section_label = st.selectbox("Available section", list(section_labels))
+        c1, c2, c3 = st.columns(3)
+        entry = c1.datetime_input("Entry time", value=datetime.now().replace(second=0,microsecond=0))
+        exit_time = c2.datetime_input("Exit time", value=(datetime.now()+timedelta(minutes=15)).replace(second=0,microsecond=0))
+        track_number = c3.number_input("Physical track number", min_value=1,
+            max_value=max(1,section_labels[section_label]["tracks"]), value=1)
+        direction = st.selectbox("Direction", ["forward", "reverse"])
+        submit = st.form_submit_button("Record simulated request")
+        if submit:
+            chosen_train, chosen_section = train_labels[train_label], section_labels[section_label]
+            reservation_id = _action(lambda: create_section_reservation(train_id=chosen_train["id"],
+                section_id=chosen_section["id"], entry_time=entry, exit_time=exit_time,
+                direction=direction,track_number=track_number),
+                "Section request saved. Re-run conflict detection to check it.")
+            if reservation_id:
+                detect_conflicts()
+    st.divider()
+    with st.expander("Create station or section"):
+        station_tab, section_tab = st.tabs(["Add station", "Add section"])
+        with station_tab:
+            with st.form("station_form"):
+                code = st.text_input("Station code", max_chars=12)
+                name = st.text_input("Station name")
+                c1, c2, c3 = st.columns(3)
+                latitude = c1.number_input("Latitude", min_value=-90.0, max_value=90.0, value=20.0)
+                longitude = c2.number_input("Longitude", min_value=-180.0, max_value=180.0, value=73.0)
+                platform_count = c3.number_input("Initial platforms", min_value=1, max_value=30, value=2)
+                if st.form_submit_button("Create station"):
+                    _action(lambda: create_station(code=code, name=name, latitude=latitude,
+                        longitude=longitude, platform_count=platform_count), "Station and starter platforms created.")
+        with section_tab:
+            station_map = {f"{s['code']} · {s['name']}": s["id"] for s in stations}
+            with st.form("section_form"):
+                code = st.text_input("Section code")
+                c1, c2 = st.columns(2)
+                source = c1.selectbox("From", list(station_map))
+                destination = c2.selectbox("To", list(station_map), index=1 if len(station_map)>1 else 0)
+                c3, c4, c5, c6 = st.columns(4)
+                distance = c3.number_input("Distance km", min_value=.1, value=10.0)
+                capacity = c4.number_input("Declared capacity", min_value=1, max_value=20, value=1)
+                tracks = c5.number_input("Track count", min_value=1, max_value=10, value=1)
+                headway = c6.number_input("Minimum headway min", min_value=1, max_value=180, value=5)
+                direction = st.selectbox("Allowed direction", ["bidirectional", "forward", "reverse"])
+                if st.form_submit_button("Create section"):
+                    _action(lambda: create_section(code=code, from_station_id=station_map[source],
+                        to_station_id=station_map[destination], distance_km=distance, capacity=capacity,
+                        tracks=tracks, direction=direction, headway_minutes=headway), "Section created.")
+
+
+def _render_map():
+    stations, loads = list_stations(), section_loads()
+    if not stations:
+        st.info("Add stations before viewing the map.")
+        return
+    by_id = {s["id"]: s for s in stations}
+    center = [sum(s["latitude"] for s in stations)/len(stations), sum(s["longitude"] for s in stations)/len(stations)]
+    map_view = folium.Map(location=center, zoom_start=6, tiles="OpenStreetMap")
+    for section in loads:
+        a, b = by_id[section["from_station_id"]], by_id[section["to_station_id"]]
+        color = "red" if section["bottleneck"] else "green"
+        folium.PolyLine([(a["latitude"],a["longitude"]),(b["latitude"],b["longitude"])],
+            color=color, weight=5, tooltip=f"{section['code']} · {section['reserved_trains']}/{section['capacity']} reservations · {section['direction']}").add_to(map_view)
+    for station in stations:
+        folium.Marker((station["latitude"],station["longitude"]),
+            tooltip=f"{station['code']} · {station['name']}", popup=station["name"],
+            icon=folium.Icon(color="blue", icon="train", prefix="fa")).add_to(map_view)
+    train_colors = {t["number"]:("orange" if t["status"]=="delayed" else "darkgreen") for t in list_trains()}
+    for position in list_train_positions():
+        folium.CircleMarker((position["latitude"],position["longitude"]),radius=7,
+            color=train_colors.get(position["train"],"orange"),fill=True,fill_opacity=.9,
+            tooltip=f"Train {position['train']} · {position['section'] or 'station'} · {position['speed_kmph']} km/h · simulated").add_to(map_view)
+    map_state = st_folium(map_view, use_container_width=True, height=560, key="railway-map")
+    section_options = {f"{s['code']} · {s['from_station']} → {s['to_station']}": s for s in loads}
+    selected_section = st.selectbox("Inspect a section", list(section_options), key="map-section-inspect")
+    inspected = section_options[selected_section]
+    st.write({"Section": inspected["code"], "Capacity": inspected["capacity"],
+        "Tracks": inspected["tracks"], "Headway (minutes)": inspected["headway_minutes"],
+        "Direction": inspected["direction"], "Available": inspected["is_available"],
+        "Reserved trains": inspected["train_numbers"] or "None"})
+    clicked = map_state.get("last_object_clicked") if map_state else None
+    if clicked:
+        nearest = min(stations, key=lambda s: (s["latitude"]-clicked["lat"])**2+(s["longitude"]-clicked["lng"])**2)
+        st.info(f"Selected station: {nearest['name']} ({nearest['code']}) · {nearest['latitude']:.3f}, {nearest['longitude']:.3f}")
+    st.caption("Simulated west-India network. Red means overlapping reservations reach declared capacity; green means the recorded peak stays below it. Map lines do not imply track interchangeability.")
+
+
+def _render_platforms():
+    platforms, schedules = list_platforms(), list_schedules()
+    st.subheader("Platform inventory")
+    st.dataframe(pd.DataFrame(platforms), hide_index=True, use_container_width=True)
+    station_map = {f"{s['code']} · {s['name']}": s["id"] for s in list_stations()}
+    with st.expander("Add platform"):
+        with st.form("platform_add"):
+            station = st.selectbox("Station", list(station_map))
+            number = st.number_input("Platform number", min_value=1, value=4)
+            if st.form_submit_button("Add platform"):
+                _action(lambda: create_platform(station_map[station], number), "Platform added.")
+    with st.expander("Change platform status"):
+        labels = {f"{p['station_code']} · Platform {p['number']}": p for p in platforms}
+        with st.form("platform_status"):
+            selection = st.selectbox("Platform", list(labels))
+            status = st.selectbox("Status", ["available", "maintenance", "closed"])
+            if st.form_submit_button("Update status"):
+                _action(lambda: update_platform_status(labels[selection]["id"], status), "Platform status updated.")
+    st.subheader("Schedule platform assignment")
+    if schedules:
+        schedule_labels = {f"{s['train']} · {s['station']} · {s['arrival']}": s for s in schedules}
+        with st.form("platform_assign"):
+            schedule_label = st.selectbox("Train schedule", list(schedule_labels))
+            selected_schedule = schedule_labels[schedule_label]
+            choices = [p for p in platforms if p["station"] == selected_schedule["station"] and p["status"] == "available"]
+            platform_labels = {f"Platform {p['number']} · {p['station_code']}": p["id"] for p in choices}
+            chosen = st.selectbox("Alternative platform", list(platform_labels) or ["No platform available"])
+            arrival = st.datetime_input("Scheduled arrival", value=selected_schedule["arrival"] or datetime.now())
+            departure = st.datetime_input("Scheduled departure", value=selected_schedule["departure"] or (datetime.now()+timedelta(minutes=10)))
+            if st.form_submit_button("Save schedule and platform"):
+                if platform_labels:
+                    _action(lambda: update_schedule(selected_schedule["id"], arrival=arrival, departure=departure,
+                        platform_id=platform_labels[chosen], change_platform=True), "Schedule and platform assignment saved.")
+        platform_headway = st.number_input("Minimum platform headway for the plan (minutes)",
+            min_value=0, max_value=120, value=5, key="optimizer-platform-headway")
+        if st.button("Calculate OR-Tools platform plan"):
+            result = _action(lambda: optimize_platform_schedule(headway_minutes=platform_headway),
+                "Constraint plan calculated; it has not been applied.")
+            if result:
+                st.session_state["platform_plan"] = result
+                with SessionLocal.begin() as session:
+                    session.add(OptimizationResult(algorithm="OR-Tools CP-SAT",
+                        objective_value=sum(1 for item in result.get("assignments",[]) if item.get("platform_id")),
+                        recommendations={"feasible":result["feasible"],"status":result["status"],"assignments":result["assignments"]}))
+        plan = st.session_state.get("platform_plan")
+        if plan:
+            st.write(f"Solver status: {plan['status']} · Feasible: {plan['feasible']}")
+            st.dataframe(pd.DataFrame(plan["assignments"]), hide_index=True, use_container_width=True)
+            st.caption("This what-if assignment is advisory. Use the assignment form above to apply an individual reviewed change.")
+
+
+def _render_conflicts():
+    c1, c2 = st.columns(2)
+    headway = c1.number_input("Configurable platform headway (minutes)", min_value=0, max_value=120, value=5)
+    if c2.button("Run conflict detection", type="primary"):
+        _action(lambda: (detect_conflicts(headway_minutes=headway), refresh_environment_alerts()), "Conflict scan complete; unresolved duplicate alerts are updated in place.")
+    conflicts = list_conflicts(unresolved_only=False)
+    if conflicts:
+        st.dataframe(pd.DataFrame(conflicts), hide_index=True, use_container_width=True)
+        open_rows = [row for row in conflicts if not row["resolved"]]
+        if open_rows:
+            st.subheader("Record a controller decision")
+            labels = {f"#{row['id']} · {row['severity']} · {row['resource']} · trains {row['trains']}": row for row in open_rows}
+            with st.form("conflict_decision"):
+                selection = st.selectbox("Recommendation", list(labels))
+                decision = st.radio("Decision", ["accepted", "rejected", "override"], horizontal=True)
+                notes = st.text_area("Controller notes")
+                if st.form_submit_button("Save decision"):
+                    row = labels[selection]
+                    _action(lambda: _write_decision("conflict", {"conflict_id": row["id"],
+                        "recommendation": row["recommendation"], "resource": row["resource"]}, decision, notes),
+                        "Controller decision audited. The recommendation was not applied automatically.")
+            conflict_ids = {f"#{row['id']} · {row['resource']} · {row['type']}": row["id"] for row in open_rows}
+            close_key = st.selectbox("Resolve reviewed conflict", list(conflict_ids))
+            if st.button("Mark conflict resolved"):
+                _action(lambda: resolve_conflict(conflict_ids[close_key]), "Conflict marked resolved.")
+    else:
+        st.info("No conflict records yet. Run the conflict detector to analyze current reservations.")
+    st.caption("The detector uses explicitly declared platform windows, section capacity, recorded direction, and configurable headway. It does not authorize routes or movements.")
+
+
+def _render_congestion():
+    st.warning("Demonstration ML only: this baseline trains on generated synthetic data. Its scores are not evidence of performance on real railway data.")
+    classifier, regressor, metrics = train_and_evaluate()
+    st.subheader("Synthetic holdout evaluation")
+    cols = st.columns(4)
+    cols[0].metric("Accuracy", f"{metrics['accuracy']:.1%}")
+    cols[1].metric("ROC AUC", f"{metrics['roc_auc']:.3f}")
+    cols[2].metric("Delay MAE", f"{metrics['delay_mae_minutes']:.1f} min")
+    cols[3].metric("Test rows", metrics["test_rows"])
+    loads, sections = section_loads(), list_sections()
+    stations = list_stations()
+    reservation_counts = {row["id"]: row["reserved_trains"] for row in loads}
+    schedule_count = len(list_schedules())
+    average_delay = dashboard_metrics()["average_delay"]
+    hour = st.slider("Time of day feature", 0, 23, 17)
+    weather_severity = st.slider("Weather impact buffer (minutes)", 0, 30, 5)
+    rows = []
+    with SessionLocal() as session:
+        priority_means = dict(session.execute(select(SectionReservation.section_id, func.avg(Train.priority))
+            .join(Train, SectionReservation.train_id == Train.id)
+            .where(SectionReservation.status.not_in(["cancelled", "completed"]))
+            .group_by(SectionReservation.section_id)).all())
+    for sec in sections:
+        features = {"trains_in_section": reservation_counts.get(sec["id"], 0),
+            "arrivals_per_hour": min(20, schedule_count // max(1, len(sections))),
+            "departures_per_hour": min(20, schedule_count // max(1, len(sections))),
+            "historical_delay_minutes": average_delay,
+            "capacity": sec["capacity"], "hour_of_day": hour,
+            "priority_mean": priority_means.get(sec["id"], 3.0),
+            "weather_impact": weather_severity}
+        prediction = predict_congestion(features)
+        rows.append({"Section": sec["code"], "Reservations": features["trains_in_section"],
+            "Capacity": sec["capacity"], "Congestion": prediction["label"],
+            "Probability": round(prediction["probability"], 3),
+            "Expected delay (min)": round(prediction["expected_delay_minutes"], 1)})
+    st.dataframe(pd.DataFrame(rows).sort_values("Probability", ascending=False), hide_index=True, use_container_width=True)
+    if st.button("Create alerts for high congestion probability"):
+        high=[row for row in rows if row["Probability"] >= 0.65]
+        for row in high:
+            notify_once(dedupe_key=f"congestion:{row['Section']}",severity="high" if row["Probability"]>=.8 else "medium",
+                category="congestion_prediction",message=f"Section {row['Section']} has demonstration congestion probability {row['Probability']:.0%}.",
+                details={"suggested_action":"Review section occupancy and controller-approved sequence.","model_note":"Synthetic-data demonstration only."})
+        st.success(f"Created or refreshed {len(high)} congestion alerts. No duplicate unresolved alerts were added.")
+    st.caption("Features: section reservations, arrivals/departures proxy, historical simulated delay, capacity, hour, average priority, and weather impact.")
+
+
+def _render_routes():
+    stations = list_stations()
+    if len(stations) < 2:
+        st.info("Create at least two stations first.")
+        return
+    station_map = {f"{s['code']} · {s['name']}": s for s in stations}
+    labels = list(station_map)
+    with st.form("route_form"):
+        c1, c2, c3 = st.columns(3)
+        source_label = c1.selectbox("Origin", labels)
+        destination_label = c2.selectbox("Destination", labels, index=1)
+        priority = c3.selectbox("Train priority (1 highest)", [1,2,3,4], index=2)
+        algorithm = st.selectbox("Algorithm", ["Dijkstra", "Ant Colony Optimization"])
+        submitted = st.form_submit_button("Find feasible route")
+    if submitted:
+        source, destination = station_map[source_label], station_map[destination_label]
+        if source["id"] == destination["id"]:
+            st.error("Choose different origin and destination stations.")
+        else:
+            result = _action(lambda: route_recommendation(source["id"], destination["id"],
+                train_priority=priority, algorithm=algorithm), "Route recommendation calculated.")
+            if result:
+                st.session_state["last_route"] = result
+                with SessionLocal.begin() as session:
+                    session.add(OptimizationResult(algorithm=result["algorithm"],
+                        objective_value=result["cost"] or 0,
+                        recommendations={"source": source_label, "destination": destination_label,
+                            "feasible": result["feasible"], "sections": result["sections"], "reason": result["reason"]}))
+    result = st.session_state.get("last_route")
+    if result:
+        if result["feasible"]:
+            st.metric("Route weight (distance + operational penalties)", result["cost"])
+            st.dataframe(pd.DataFrame(result["sections"])[["code", "from_station", "to_station", "distance_km", "direction", "capacity", "weight"]], hide_index=True, use_container_width=True)
+            st.info(result["human_review"])
+            if st.button("Log route recommendation as accepted"):
+                _action(lambda: _write_decision("route", {"algorithm": result["algorithm"], "sections": result["sections"]}, "accepted"), "Decision saved. No timetable or movement was changed.")
+        else:
+            st.warning(result["reason"])
+    st.caption("Closed sections are excluded, section direction is respected, and declared reservation load adds a penalty. A recommendation is not operational authorization.")
+
+
+def _render_priority():
+    trains = list_trains()
+    ranked = rank_trains(trains)
+    st.dataframe(pd.DataFrame(ranked)[["rank", "number", "name", "category", "is_emergency", "delay_minutes", "score", "reason"]],
+        hide_index=True, use_container_width=True)
+    st.info("Priority ranking is advisory. It never overrides capacity, headway, safety, or mandatory policies.")
+    if trains:
+        options = {f"{t['number']} · {t['name']}": t for t in trains}
+        with st.form("priority_form"):
+            label = st.selectbox("Train to update", list(options))
+            priority = st.selectbox("Manual priority rank", [1,2,3,4,5], index=min(4, options[label]["priority"]-1))
+            emergency = st.checkbox("Mark as emergency (use only for valid simulated scenario)", value=options[label]["is_emergency"])
+            if st.form_submit_button("Save priority"):
+                train = options[label]
+                _action(lambda: update_train(train["id"], priority=priority, is_emergency=emergency), "Train priority updated.")
+                _write_decision("priority_override", {"train": train["number"], "priority": priority, "emergency": emergency}, "override")
+
+
+def _render_weather():
+    records = weather_records()
+    if records:
+        st.dataframe(pd.DataFrame(records)[["station", "code", "condition", "visibility_km", "rainfall_mm", "impact_buffer_minutes", "recorded_at"]], hide_index=True, use_container_width=True)
+    station_map = {f"{s['code']} · {s['name']}": s["id"] for s in list_stations()}
+    with st.form("weather_form"):
+        station = st.selectbox("Station", list(station_map))
+        condition = st.selectbox("Simulated condition", ["clear", "cloudy", "rain", "fog", "storm"])
+        c1, c2 = st.columns(2)
+        visibility = c1.number_input("Visibility km", min_value=0.0, max_value=100.0, value=10.0)
+        rainfall = c2.number_input("Rainfall mm", min_value=0.0, max_value=500.0, value=0.0)
+        if st.form_submit_button("Record simulated weather"):
+            impact = weather_impact(condition, visibility, rainfall)
+            _action(lambda: update_weather(station_map[station], condition=condition,
+                visibility_km=visibility, rainfall_mm=rainfall, buffer_minutes=impact["buffer_minutes"]),
+                f"Weather saved. Advisory buffer: {impact['buffer_minutes']} minutes.")
+            refresh_environment_alerts()
+    st.warning("Weather buffers are decision support only. Follow authorized local operating rules; no speed instruction is generated.")
+
+
+def _render_dwell():
+    rows = dwell_metrics()
+    st.subheader("Station dwell summaries")
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    schedules = list_schedules()
+    if schedules:
+        choices = {f"{s['train']} · {s['station']} · {s['arrival']}": s for s in schedules}
+        with st.form("dwell_form"):
+            label = st.selectbox("Schedule stop", list(choices))
+            dwell = st.number_input("Proposed dwell minutes", min_value=0, max_value=240, value=choices[label]["dwell_minutes"])
+            if st.form_submit_button("Apply dwell change"):
+                _action(lambda: change_schedule_dwell(choices[label]["id"], dwell), "Dwell schedule updated.")
+                _write_decision("dwell_update", {"schedule_id": choices[label]["id"], "dwell_minutes": dwell}, "accepted")
+    st.caption("Dwell changes update the simulated timetable and are auditable. Verify platform and section conflicts after editing.")
+
+
+def _render_simulation():
+    st.warning("What-if changes stay in memory until you save a simulation record. They do not modify the timetable or section reservations.")
+    schedules = what_if_data()
+    if not schedules:
+        st.info("No schedules are available to simulate.")
+        return
+    options = {f"{s['train']} · {s['arrival']} · schedule {s['id']}": s for s in schedules}
+    platforms = list_platforms()
+    with st.form("simulation_form"):
+        label = st.selectbox("Train stop to change", list(options))
+        row = options[label]
+        delay = st.slider("Additional train delay minutes", 0, 120, 15)
+        simulated_arrival = st.datetime_input("Scenario arrival time", value=row["arrival"] or datetime.now())
+        simulated_departure = st.datetime_input("Scenario departure time", value=row["departure"] or (datetime.now()+timedelta(minutes=10)))
+        priority = st.selectbox("Scenario train priority (1 highest)", [1,2,3,4,5],
+            index=min(4,max(0,row["priority"]-1)))
+        station_platforms = [p for p in platforms if p["station_id"] == row["station_id"] and p["status"] == "available"]
+        platform_options = {f"Keep current (platform {row['platform_id']})": row["platform_id"]}
+        platform_options.update({f"{p['station_code']} · platform {p['number']}": p["id"] for p in station_platforms})
+        platform_label = st.selectbox("Platform", list(platform_options))
+        weather_buffer = st.slider("Weather buffer minutes", 0, 30, 0)
+        disabled = st.multiselect("Sections assumed unavailable", [s["code"] for s in list_sections()])
+        section_rows = list_sections()
+        selected_section = st.selectbox("Section to congest", ["No extra congestion"]+[s["code"] for s in section_rows])
+        extra_load = st.slider("Additional simulated trains requesting this section", 0, 4, 0)
+        if st.form_submit_button("Run what-if simulation", type="primary"):
+            if simulated_departure <= simulated_arrival:
+                st.session_state.pop("simulation_result", None)
+                st.error("Scenario departure must be after scenario arrival.")
+            else:
+                disabled_ids = [s["id"] for s in list_sections() if s["code"] in disabled]
+                added_load = {s["id"]:{"count":extra_load,"capacity":s["capacity"],"code":s["code"]}
+                    for s in section_rows if s["code"]==selected_section and extra_load>0}
+                result = simulate_schedule(schedules, delay_by_train={row["train_id"]: delay},
+                    arrival_by_schedule={row["id"]: simulated_arrival},
+                    departure_by_schedule={row["id"]: simulated_departure},
+                    priority_by_train={row["train_id"]: priority},
+                    platform_by_schedule={row["id"]: platform_options[platform_label]},
+                    disabled_section_ids=disabled_ids, weather_buffer_minutes=weather_buffer,
+                    section_reservations=what_if_section_reservations(), added_section_load=added_load)
+                st.session_state["simulation_result"] = result
+                st.session_state["simulation_schedule_id"] = row["id"]
+                st.session_state["simulation_train_id"] = row["train_id"]
+                st.session_state["simulation_name"] = f"What-if train {row['train']}"
+    result = st.session_state.get("simulation_result")
+    if result:
+        st.subheader("Original versus simulated scenario")
+        scenario_id = st.session_state.get("simulation_schedule_id")
+        original = next((item for item in schedules if item["id"] == scenario_id), None)
+        simulated = next((item for item in result["schedule_preview"] if item["id"] == scenario_id), None)
+        if original and simulated:
+            st.dataframe(pd.DataFrame([
+                {"Field":"Arrival", "Original":original["arrival"], "Scenario":simulated["arrival"]},
+                {"Field":"Departure", "Original":original["departure"], "Scenario":simulated["departure"]},
+                {"Field":"Platform ID", "Original":original["platform_id"], "Scenario":simulated["platform_id"]},
+                {"Field":"Priority", "Original":original["priority"], "Scenario":simulated["priority"]},
+            ]), hide_index=True, use_container_width=True)
+        c1,c2,c3,c4 = st.columns(4)
+        c1.metric("Predicted total delay", f"{result['predicted_total_delay_minutes']} min", delta=f"{result['delay_change_minutes']} min")
+        c2.metric("Platform conflicts", result["predicted_platform_conflicts"], delta=result["predicted_platform_conflicts"]-result["original_platform_conflicts"])
+        c3.metric("Estimated throughput", result["throughput_trains_per_hour"], help="Simple scenario estimate, not an operational capacity commitment.")
+        c4.metric("Platform utilization measures", len(result["platform_utilization_percent"]))
+        st.metric("Sections over declared capacity", result["predicted_section_capacity_conflicts"],
+            delta=result["predicted_section_capacity_conflicts"]-result["original_section_capacity_conflicts"])
+        if result["section_occupancy"]:
+            st.dataframe(pd.DataFrame(result["section_occupancy"]), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame([{"Platform ID":k,"Estimated utilization %":v} for k,v in result["platform_utilization_percent"].items()]), hide_index=True)
+        scenario_trains = list_trains()
+        for train in scenario_trains:
+            if train["id"] == st.session_state.get("simulation_train_id") and simulated:
+                train["priority"] = simulated["priority"]
+        scenario_ranking = rank_trains(scenario_trains)
+        st.subheader("Advisory train priority order in this scenario")
+        st.dataframe(pd.DataFrame(scenario_ranking)[["rank", "number", "category", "is_emergency", "priority", "score", "reason"]],
+            hide_index=True, use_container_width=True)
+        st.write("Sections marked unavailable:", ", ".join(result["unavailable_sections"]) or "None")
+        if st.button("Save this simulation run"):
+            import json
+            payload = json.loads(json.dumps(result, default=lambda value: value.isoformat() if hasattr(value,"isoformat") else str(value)))
+            with SessionLocal.begin() as session:
+                session.add(SimulationRun(name=st.session_state.get("simulation_name", "What-if simulation"),
+                    input_changes={"scenario": st.session_state.get("simulation_name")}, results=payload))
+            st.success("Scenario saved. Actual schedules were not changed.")
+
+
+def _render_notifications():
+    c1,c2 = st.columns(2)
+    if c1.button("Refresh notifications"):
+        _action(lambda: (detect_conflicts(), refresh_environment_alerts()), "Current alerts refreshed.")
+    include = c2.toggle("Show resolved", value=False)
+    notifications = list_notifications(include_resolved=include)
+    if not notifications:
+        st.success("No unresolved notifications.")
+        return
+    st.dataframe(pd.DataFrame(notifications), hide_index=True, use_container_width=True)
+    unresolved = [item for item in notifications if not item["resolved"]]
+    if unresolved:
+        choices = {f"#{n['id']} · {n['severity']} · {n['category']} · {n['message'][:80]}":n["id"] for n in unresolved}
+        selected = st.selectbox("Resolve notification", list(choices))
+        if st.button("Mark notification resolved"):
+            _action(lambda: resolve_notification(choices[selected]), "Notification resolved.")
+
+
+def _render_reports():
+    trains = list_trains()
+    schedules = list_schedules()
+    conflicts = list_conflicts(unresolved_only=False)
+    decisions = []
+    with SessionLocal() as session:
+        decisions = [{"id":d.id,"type":d.recommendation_type,"decision":d.decision,
+            "notes":d.notes,"created_at":d.created_at,"recommendation":d.recommendation}
+            for d in session.scalars(select(OperatorDecision).order_by(OperatorDecision.created_at.desc())).all()]
+        simulations = [{"id":r.id,"name":r.name,"created_at":r.created_at,"results":r.results}
+            for r in session.scalars(select(SimulationRun).order_by(SimulationRun.created_at.desc())).all()]
+        optimizations = [{"id":r.id,"algorithm":r.algorithm,"objective":r.objective_value,"created_at":r.created_at}
+            for r in session.scalars(select(OptimizationResult).order_by(OptimizationResult.created_at.desc())).all()]
+    st.subheader("Operational summary")
+    st.json(dashboard_metrics())
+    st.subheader("Station dwell")
+    st.dataframe(pd.DataFrame(dwell_metrics()), hide_index=True, use_container_width=True)
+    tabs = st.tabs(["Trains", "Schedules", "Conflicts", "Operator decisions", "Optimizations", "Simulations"])
+    datasets = [trains,schedules,conflicts,decisions,optimizations,simulations]
+    names = ["trains.csv","schedules.csv","conflicts.csv","operator_decisions.csv","optimizations.csv","simulation_runs.csv"]
+    for tab, data, filename in zip(tabs,datasets,names):
+        with tab:
+            frame = pd.DataFrame(data)
+            if not frame.empty:
+                st.dataframe(frame, hide_index=True, use_container_width=True)
+                st.download_button(f"Download {filename}", frame.to_csv(index=False), file_name=filename, mime="text/csv", key=f"report-{filename}")
+            else:
+                st.info("No records yet.")
+
+
+def _render_admin_summary():
+    st.info("Local demo build: forms write to SQLite. Streamlit Community Cloud does not guarantee persistence of local files; use a managed database before relying on saved operational records.")
+
+
+def full_main():
+    pages = ["Overview", "Live Train Monitoring", "Railway Network Map", "Section Traffic Monitoring",
+        "Platform Management", "Conflict Detection", "AI Congestion Prediction", "Optimal Route Recommendations",
+        "Train Priority Management", "Weather Monitoring", "Dwell Time Analytics", "What-if Simulation",
+        "Notification Center", "Reports and Analytics"]
+    st.sidebar.title("🚆 Rail Control")
+    st.sidebar.caption("SIH25022 · Simulated decision-support environment")
+    page = st.sidebar.radio("Control-room pages", pages)
+    st.sidebar.divider()
+    st.sidebar.error("SIMULATION ONLY · No signalling or real train movement control")
+    st.sidebar.caption(f"SQLite file: {__import__('config.settings', fromlist=['PROJECT_ROOT']).PROJECT_ROOT / 'data' / 'railway.db'}")
+    st.markdown(f'<div class="hero"><h1>{page}</h1><p>Railway Traffic Management · Simulated data</p></div>', unsafe_allow_html=True)
+    dispatch = {
+        "Overview": _render_overview, "Live Train Monitoring": _render_train_monitoring,
+        "Railway Network Map": _render_map, "Section Traffic Monitoring": _render_section_traffic,
+        "Platform Management": _render_platforms, "Conflict Detection": _render_conflicts,
+        "AI Congestion Prediction": _render_congestion, "Optimal Route Recommendations": _render_routes,
+        "Train Priority Management": _render_priority, "Weather Monitoring": _render_weather,
+        "Dwell Time Analytics": _render_dwell, "What-if Simulation": _render_simulation,
+        "Notification Center": _render_notifications, "Reports and Analytics": _render_reports}
+    dispatch[page]()
+    _render_admin_summary()
+
+
 if __name__ == "__main__":
-    main()
+    full_main()

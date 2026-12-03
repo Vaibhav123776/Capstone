@@ -1,5 +1,7 @@
 from sqlalchemy import create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from pathlib import Path
 
 from config.settings import DATABASE_URL
 
@@ -9,6 +11,9 @@ class Base(DeclarativeBase):
 
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+database_path = make_url(DATABASE_URL).database
+if DATABASE_URL.startswith("sqlite") and database_path not in (None, "", ":memory:"):
+    Path(database_path).parent.mkdir(parents=True, exist_ok=True)
 engine = create_engine(DATABASE_URL, connect_args=connect_args, future=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 

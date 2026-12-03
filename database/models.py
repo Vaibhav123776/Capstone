@@ -33,6 +33,7 @@ class RailwaySection(Base):
     distance_km: Mapped[float] = mapped_column(Float)
     capacity: Mapped[int] = mapped_column(Integer, default=1)
     tracks: Mapped[int] = mapped_column(Integer, default=1)
+    headway_minutes: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
     direction: Mapped[str] = mapped_column(String(20), default="bidirectional")
     is_available: Mapped[bool] = mapped_column(Boolean, default=True)
 
@@ -45,8 +46,10 @@ class Train(Base):
     category: Mapped[str] = mapped_column(String(30), index=True)
     source_station_id: Mapped[int] = mapped_column(ForeignKey("stations.id"))
     destination_station_id: Mapped[int] = mapped_column(ForeignKey("stations.id"))
+    # Advisory user policy only; never a signal or movement authority.
     status: Mapped[str] = mapped_column(String(30), default="scheduled", index=True)
     priority: Mapped[int] = mapped_column(Integer, default=3)
+    is_emergency: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     speed_kmph: Mapped[float] = mapped_column(Float, default=0)
     delay_minutes: Mapped[int] = mapped_column(Integer, default=0)
     simulated: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -85,6 +88,20 @@ class TrainPosition(Base):
     longitude: Mapped[float] = mapped_column(Float)
     speed_kmph: Mapped[float] = mapped_column(Float, default=0)
     recorded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
+class SectionReservation(Base):
+    """Explicit section occupancy window; direction is retained as an attribute."""
+    __tablename__ = "section_reservations"
+    __table_args__ = (Index("ix_section_reservation_window", "section_id", "entry_time", "exit_time"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    train_id: Mapped[int] = mapped_column(ForeignKey("trains.id", ondelete="CASCADE"), index=True)
+    section_id: Mapped[int] = mapped_column(ForeignKey("railway_sections.id", ondelete="CASCADE"), index=True)
+    track_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    entry_time: Mapped[datetime] = mapped_column(DateTime)
+    exit_time: Mapped[datetime] = mapped_column(DateTime)
+    direction: Mapped[str] = mapped_column(String(20), default="forward")
+    status: Mapped[str] = mapped_column(String(20), default="planned")
 
 
 class Conflict(Base):

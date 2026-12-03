@@ -1,34 +1,77 @@
 # Railway Traffic Management Decision Support System
 
-SIH25022-inspired local prototype using clearly simulated railway data. It is an operator decision-support tool and does not connect to signalling or control real train movement.
+SIH25022-inspired Streamlit application for managing a simulated railway network. It includes train, station, section, platform, schedule, alert, route, prediction, and what-if workflows backed by SQLAlchemy and SQLite.
 
-## Current phase
+**Every record and map marker is simulated.** This application is a decision-support capstone demo. It does not connect to Indian Railways data, signalling, or train controls. AI and optimization results are advisory and require human review.
 
-The project has a runnable Streamlit dashboard, modular directory structure, SQLAlchemy schema, and deterministic simulated seed data. The dashboard reads from the local SQLite database and includes Overview, Train Monitoring, Sections & Platforms, and Conflicts & Weather pages.
+## Open the deployed demo
 
-## Local setup
+[Launch the Streamlit app](https://capstone-il2jxbx6cugwjvggahscwt.streamlit.app/)
 
-Requires Python 3.11 or newer.
+Source code: [Vaibhav123776/Capstone on GitHub](https://github.com/Vaibhav123776/Capstone).
+
+Use the page selector in the left sidebar to open any of the 14 control-room pages. The app has no login, so anyone with the public link can change the current demo data. Streamlit Community Cloud's local SQLite file is temporary; edits may reset when the app restarts or redeploys. Use the local setup below when you need saved records.
+
+## Run it on Windows
+
+Open PowerShell in the project folder. Confirm `app.py` is present before starting Streamlit; run the command without a trailing backslash.
 
 ```powershell
-python -m venv .venv
+cd C:\Users\Vaibhav\OneDrive\Desktop\capstone
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 python -m database.init_db
 python -m database.seed_data
-streamlit run app.py
+.\.venv\Scripts\streamlit.exe run app.py
 ```
 
-Open the Local URL printed in the terminal (normally `http://localhost:8501`). Use the page selector in the left sidebar to navigate.
+Then open the **Local URL** printed in the terminal, usually `http://localhost:8501`. If the virtual environment does not exist yet, create it first with `python -m venv .venv`.
 
-On its first run, the app creates and seeds the SQLite database if it is empty. The sample content is simulated.
+To stop the local server, focus the PowerShell window and press **Ctrl+C**. Local edits are stored in `data/railway.db`; the app initializes missing tables and seeds an empty database on startup.
 
-The SQLite database is stored at `data/railway.db`. Seed data is deterministic, covers 10 stations, 16 sections, more than 5 platforms and 25 trains, and includes deliberately overlapping platform schedules plus weather and delay scenarios. Seeding is idempotent for a non-empty station table.
+## What to click to try the workflows
 
-## Planned phases
+1. **Overview**: review the seeded simulated trains, network counts, delays, conflicts, and alerts.
+2. **Live Train Monitoring**: select a train, update its details or status, or add a simulated train.
+3. **Railway Network Map**: inspect the map markers and choose a section in **Inspect a section** for its capacity, tracks, headway, status, and reservations.
+4. **Section Traffic Monitoring**: review booked section load, add a reservation, or create a station/section. Use **Update section capacity and availability** to change its settings.
+5. **Platform Management**: update platform status, change a schedule assignment, or calculate an OR-Tools plan. The solver plan is advisory until you apply a reviewed assignment yourself.
+6. **Conflict Detection**: click **Run conflict detection**, review each affected train and recommendation, record a decision, then resolve reviewed items.
+7. **AI Congestion Prediction**: inspect the generated model metrics and per-section estimates. Use **Create alerts** to add deduplicated demo alerts.
+8. **Optimal Route Recommendations**: choose different origin/destination stations and click **Find feasible route**. Dijkstra and Ant Colony Optimization are both available.
+9. **Train Priority Management**: change the simulated priority or emergency flag and review the advisory ranking.
+10. **Weather Monitoring** and **Dwell Time Analytics**: add a simulated weather record or adjust a stop's dwell time.
+11. **What-if Simulation**: change arrival/departure, delay, platform, priority, weather buffer, section availability, or section load. Compare the scenario, then click **Save this simulation run** to save only the scenario record.
+12. **Notification Center**: review and resolve alerts. **Reports and Analytics**: download CSV files for trains, schedules, conflicts, decisions, optimizations, and simulation runs.
 
-Next: implement editable train/section/platform operations and persistent conflict notifications. Then add prediction and route optimization, simulation and deployment guidance. Predictions trained on synthetic data will be labelled as demonstrations and must not be interpreted as validated operational accuracy.
+Most changes in local development persist in SQLite across app restarts. What-if changes remain a preview; saving a run does not apply them to schedules or reservations.
 
-## Cloud deployment
+## Database and configuration
 
-Streamlit Community Cloud can host the UI, but its local filesystem is not a durable shared database. For persistent multi-user deployment, configure `DATABASE_URL` for a managed PostgreSQL service and apply schema migrations before use. No deployed URL is claimed by this repository.
+- Default local database: `data/railway.db` (SQLite).
+- `DATABASE_URL` can override the SQLAlchemy connection string. `.env.example` shows the local SQLite setting; copy it to `.env` only if you need local environment overrides.
+- `python -m database.init_db` creates tables and applies small additive migrations for earlier demo databases.
+- `python -m database.seed_data` creates deterministic sample records only when needed. It covers 10 stations, 16 sections, 25 trains, platform schedules, conflicts, reservations, weather, and positions.
+- `data/*.db` is ignored by Git so personal/local data is not uploaded.
+
+For shared, durable cloud records, configure a managed database through Streamlit secrets and use a PostgreSQL SQLAlchemy URL. Do not rely on Streamlit Community Cloud's local SQLite file for persistence across restarts. Back up local SQLite files before moving or resetting them.
+
+## Tests
+
+With dependencies installed, run:
+
+```powershell
+.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider
+```
+
+## Implemented workflows
+
+- Train CRUD and simulated status, delay, speed, priority, and emergency flag.
+- Station, railway section, track/capacity/headway, platform, schedule, and reservation management.
+- Simulated section entry/exit events and train-position map markers.
+- Platform overlap/headway, section capacity/physical-track, and delay-induced conflict detection with persistent, deduplicated notifications.
+- Random Forest congestion and delay demonstration with holdout metrics; training and prediction data are synthetic, so the reported metrics are not real-railway accuracy.
+- Direction-aware Dijkstra and deterministic Ant Colony route recommendations, plus OR-Tools CP-SAT platform planning.
+- Weather impact buffers, dwell-time summaries, train priority ranking, human decision audit, what-if simulation, and CSV exports.
+
+The system is a single-process demo. It has no user authentication, live railway feed, multi-user synchronization, or operational authority. For a real deployment, add access control, a durable shared database, migrations, audit/security review, and authorized integrations before exposing real data.
