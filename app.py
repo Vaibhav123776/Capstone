@@ -39,23 +39,62 @@ px.defaults.template = "plotly_white"
 st.set_page_config(page_title="Railway Traffic Control", page_icon="🚆", layout="wide")
 st.markdown("""
 <style>
+  :root { --navy:#10233f; --blue:#1767a5; --ink:#172b4d; --muted:#65758b;
+          --line:#dfe7f1; --canvas:#f3f6fb; }
   .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
-      background: #f3f6fb !important; color: #172b4d !important; }
+      background:var(--canvas) !important; color:var(--ink) !important; }
+  [data-testid="stHeader"] { background:transparent !important; }
+  [data-testid="stMainBlockContainer"] { max-width:1500px; padding-top:1.8rem; padding-bottom:3rem; }
   [data-testid="stMarkdownContainer"], [data-testid="stHeading"],
   [data-testid="stWidgetLabel"], [data-testid="stMetricLabel"],
-  [data-testid="stMetricValue"], [data-testid="stMetricDelta"] { color: #172b4d !important; }
-  [data-testid="stSidebar"] { background: #10233f; }
-  [data-testid="stSidebar"] * { color: #f4f7fb; }
-  .sidebar-notice { background:#223954; border:1px solid #496581; color:#f4f7fb;
-      padding:12px 14px; border-radius:10px; line-height:1.5; }
-  .sidebar-notice strong { color:#ffffff; }
-  .hero { background: linear-gradient(110deg,#10233f,#1767a5); color:white;
-          padding:1.4rem 1.7rem; border-radius:14px; margin-bottom:1rem; }
-  .hero h1 { margin:0; font-size:1.8rem; }
-  .hero p { margin:.4rem 0 0 0; opacity:.86; }
-  div[data-testid="stMetric"] { background:#fff !important; color:#172b4d !important;
-      border:1px solid #dbe4ef; padding:14px 16px; border-radius:12px; }
-  div[data-testid="stMetric"] label, div[data-testid="stMetric"] div { color:#172b4d !important; }
+  [data-testid="stMetricValue"], [data-testid="stMetricDelta"] { color:var(--ink) !important; }
+  [data-testid="stHeading"] { letter-spacing:-.025em; }
+  [data-testid="stSidebar"] { background:linear-gradient(180deg,#10233f 0%,#142f50 100%); }
+  [data-testid="stSidebar"] * { color:#f4f7fb; }
+  [data-testid="stSidebar"] label[data-baseweb="radio"] {
+      border-radius:9px; padding:.22rem .32rem; transition:background .16s ease; }
+  [data-testid="stSidebar"] label[data-baseweb="radio"]:hover { background:rgba(255,255,255,.09); }
+  .sidebar-notice { background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.18);
+      color:#f4f7fb; padding:13px 14px; border-radius:12px; line-height:1.55; }
+  .sidebar-notice strong { color:#ffffff; letter-spacing:.04em; font-size:.78rem; }
+  .hero { position:relative; overflow:hidden; isolation:isolate;
+      background:linear-gradient(115deg,#10233f 0%,#15558c 64%,#1978b8 100%);
+      color:#f8fbff; padding:1.55rem 1.8rem; border:1px solid rgba(255,255,255,.13);
+      border-radius:20px; margin-bottom:1.2rem; box-shadow:0 14px 32px rgba(16,35,63,.16); }
+  .hero:after { content:""; position:absolute; z-index:-1; width:260px; height:260px;
+      right:-65px; top:-145px; border-radius:50%; background:rgba(255,255,255,.09);
+      box-shadow:0 0 0 34px rgba(255,255,255,.035),0 0 0 72px rgba(255,255,255,.025); }
+  .hero-top { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:.7rem; }
+  .hero-kicker { color:#c5def3; font-size:.72rem; font-weight:700; letter-spacing:.13em; }
+  .hero-badge { border:1px solid rgba(255,255,255,.26); background:rgba(255,255,255,.11);
+      padding:.28rem .65rem; border-radius:999px; color:#f8fbff; font-size:.68rem;
+      font-weight:700; letter-spacing:.06em; }
+  .hero h1 { color:#fff !important; margin:0; font-size:2rem; letter-spacing:-.035em; }
+  .hero p { color:#e4eff9 !important; margin:.35rem 0 0; font-size:.97rem; }
+  div[data-testid="stMetric"] { background:linear-gradient(155deg,#fff,#f9fbfe) !important;
+      color:var(--ink) !important; border:1px solid var(--line); padding:15px 17px;
+      border-radius:15px; box-shadow:0 5px 16px rgba(24,49,79,.055);
+      transition:transform .16s ease,box-shadow .16s ease; }
+  div[data-testid="stMetric"]:hover { transform:translateY(-2px); box-shadow:0 10px 22px rgba(24,49,79,.11); }
+  div[data-testid="stMetric"] label, div[data-testid="stMetric"] div { color:var(--ink) !important; }
+  [data-testid="stMetricLabel"] { color:var(--muted) !important; font-weight:600; }
+  [data-testid="stMetricValue"] { font-weight:700; letter-spacing:-.035em; }
+  [data-testid="stDataFrame"], [data-testid="stTable"] { border:1px solid var(--line);
+      border-radius:12px; overflow:hidden; box-shadow:0 4px 14px rgba(24,49,79,.045); }
+  [data-testid="stAlert"] { border-radius:12px; }
+  .stButton > button, .stDownloadButton > button, [data-testid^="stBaseButton-"] {
+      border-radius:10px !important; font-weight:650 !important; transition:transform .15s ease,box-shadow .15s ease; }
+  .stButton > button:hover, .stDownloadButton > button:hover,
+  [data-testid^="stBaseButton-"]:hover { transform:translateY(-1px); box-shadow:0 6px 16px rgba(23,103,165,.15); }
+  [data-testid="stBaseButton-primary"] { background:linear-gradient(110deg,#1767a5,#217fba) !important;
+      border:0 !important; color:#fff !important; }
+  [data-baseweb="select"] > div, [data-baseweb="input"] > div,
+  [data-baseweb="textarea"] > div { border-radius:10px !important; }
+  [data-testid="stTabs"] [data-baseweb="tab-list"] { gap:.35rem; }
+  [data-testid="stTabs"] button[role="tab"] { font-weight:600; }
+  hr { border-color:var(--line); }
+  @media (max-width:700px) { [data-testid="stMainBlockContainer"] { padding:1rem 1rem 2rem; }
+      .hero { padding:1.25rem; border-radius:16px; } .hero h1 { font-size:1.65rem; } }
 </style>
 """, unsafe_allow_html=True)
 
@@ -854,7 +893,12 @@ def full_main():
         unsafe_allow_html=True,
     )
     st.sidebar.caption(f"SQLite file: {__import__('config.settings', fromlist=['PROJECT_ROOT']).PROJECT_ROOT / 'data' / 'railway.db'}")
-    st.markdown(f'<div class="hero"><h1>{page}</h1><p>Railway Traffic Management · Simulated data</p></div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="hero"><div class="hero-top"><span class="hero-kicker">RAILWAY OPERATIONS CENTER</span>'
+        '<span class="hero-badge">SIMULATED DEMO</span></div>'
+        f'<h1>{page}</h1><p>Traffic management · Decision support for a simulated network</p></div>',
+        unsafe_allow_html=True,
+    )
     dispatch = {
         "Overview": _render_overview, "Live Train Monitoring": _render_train_monitoring,
         "Railway Network Map": _render_map, "Section Traffic Monitoring": _render_section_traffic,
