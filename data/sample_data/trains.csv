@@ -1,0 +1,26 @@
+train_id,number,name,category,source_station_id,source,destination_station_id,destination,status,priority,is_emergency,speed_kmph,delay_minutes,simulated
+1,12900,Simulated Superfast 01,Superfast,1,BCT,3,VAPI,running,1,False,72,0,True
+2,12901,Simulated Express 02,Express,2,BSR,4,ST,scheduled,2,False,0,0,True
+3,12902,Simulated Passenger 03,Passenger,3,VAPI,5,BRC,scheduled,3,False,0,4,True
+4,12903,Simulated Freight 04,Freight,4,ST,6,ANND,delayed,4,False,93,12,True
+5,12904,Simulated Superfast 05,Superfast,5,BRC,7,ADI,delayed,1,False,0,25,True
+6,12905,Simulated Express 06,Express,6,ANND,8,MHD,scheduled,2,False,0,0,True
+7,12906,Simulated Passenger 07,Passenger,7,ADI,9,PNU,running,3,False,114,0,True
+8,12907,Simulated Freight 08,Freight,8,MHD,10,ABR,scheduled,4,False,0,4,True
+9,12908,Simulated Superfast 09,Superfast,1,BCT,3,VAPI,delayed,1,False,0,12,True
+10,12909,Simulated Express 10,Express,2,BSR,4,ST,delayed,2,False,80,25,True
+11,12910,Simulated Passenger 11,Passenger,3,VAPI,5,BRC,scheduled,3,False,0,0,True
+12,12911,Simulated Freight 12,Freight,4,ST,6,ANND,scheduled,4,False,0,0,True
+13,12912,Simulated Superfast 13,Superfast,5,BRC,7,ADI,running,1,False,101,4,True
+14,12913,Simulated Express 14,Express,6,ANND,8,MHD,delayed,2,False,0,12,True
+15,12914,Simulated Passenger 15,Passenger,7,ADI,9,PNU,delayed,3,False,0,25,True
+16,12915,Simulated Freight 16,Freight,8,MHD,10,ABR,running,4,False,122,0,True
+17,12916,Simulated Superfast 17,Superfast,1,BCT,3,VAPI,scheduled,1,False,0,0,True
+18,12917,Simulated Express 18,Express,2,BSR,4,ST,scheduled,2,False,0,4,True
+19,12918,Simulated Passenger 19,Passenger,3,VAPI,5,BRC,delayed,3,False,88,12,True
+20,12919,Simulated Freight 20,Freight,4,ST,6,ANND,delayed,4,False,0,25,True
+21,12920,Simulated Superfast 21,Superfast,5,BRC,7,ADI,scheduled,1,False,0,0,True
+22,12921,Simulated Express 22,Express,6,ANND,8,MHD,running,2,False,109,0,True
+23,12922,Simulated Passenger 23,Passenger,7,ADI,9,PNU,scheduled,3,False,0,4,True
+24,12923,Simulated Freight 24,Freight,8,MHD,10,ABR,delayed,4,False,0,12,True
+25,12924,Simulated Superfast 25,Superfast,1,BCT,3,VAPI,delayed,1,False,75,25,True

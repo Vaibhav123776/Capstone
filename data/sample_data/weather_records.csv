@@ -1,0 +1,11 @@
+station_id,station_code,condition,visibility_km,rainfall_mm,impact_buffer_minutes,recorded_at
+1,BCT,clear,10.0,0,0,2026-12-03 08:00:00
+2,BSR,fog,1.2,0,8,2026-12-03 08:00:00
+3,VAPI,rain,4.0,7,5,2026-12-03 08:00:00
+4,ST,clear,10.0,0,0,2026-12-03 08:00:00
+5,BRC,storm,2.0,18,15,2026-12-03 08:00:00
+6,ANND,cloudy,8.0,0,0,2026-12-03 08:00:00
+7,ADI,fog,1.8,0,6,2026-12-03 08:00:00
+8,MHD,clear,10.0,0,0,2026-12-03 08:00:00
+9,PNU,rain,3.0,5,5,2026-12-03 08:00:00
+10,ABR,clear,10.0,0,0,2026-12-03 08:00:00

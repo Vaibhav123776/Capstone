@@ -1,0 +1,17 @@
+section_id,code,from_station_id,from_station,to_station_id,to_station,distance_km,capacity,tracks,headway_minutes,direction,is_available
+1,SEC-01,1,BCT,2,BSR,54,1,1,5,both,True
+2,SEC-02,2,BSR,3,VAPI,105,1,1,5,both,True
+3,SEC-03,3,VAPI,4,ST,68,1,1,5,both,True
+4,SEC-04,4,ST,5,BRC,129,2,2,5,bidirectional,True
+5,SEC-05,5,BRC,6,ANND,43,1,1,5,both,True
+6,SEC-06,6,ANND,7,ADI,68,1,1,5,both,True
+7,SEC-07,7,ADI,8,MHD,75,1,1,5,both,True
+8,SEC-08,8,MHD,9,PNU,100,2,2,5,bidirectional,True
+9,SEC-09,9,PNU,10,ABR,88,1,1,5,both,True
+10,SEC-10,1,BCT,4,ST,227,1,1,5,both,True
+11,SEC-11,2,BSR,5,BRC,183,1,1,5,both,True
+12,SEC-12,3,VAPI,6,ANND,211,2,2,5,bidirectional,True
+13,SEC-13,4,ST,7,ADI,226,1,1,5,both,True
+14,SEC-14,5,BRC,7,ADI,109,1,1,5,both,True
+15,SEC-15,7,ADI,9,PNU,175,1,1,5,both,True
+16,SEC-16,6,ANND,8,MHD,125,2,2,5,bidirectional,True

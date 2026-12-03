@@ -1,0 +1,11 @@
+station_id,code,name,latitude,longitude,platform_count
+1,BCT,Mumbai Central,18.969,72.8205,3
+2,BSR,Vasai Road,19.391,72.8397,2
+3,VAPI,Vapi,20.371,72.904,2
+4,ST,Surat,21.1702,72.8311,3
+5,BRC,Vadodara Junction,22.3072,73.1812,3
+6,ANND,Anand Junction,22.5645,72.9289,2
+7,ADI,Ahmedabad Junction,23.0225,72.5714,3
+8,MHD,Mehsana Junction,23.588,72.3693,2
+9,PNU,Palanpur Junction,24.172,72.438,2
+10,ABR,Abu Road,24.48,72.781,2

@@ -24,6 +24,7 @@ from services.analytics_service import (dashboard_metrics, dwell_metrics, optimi
 from services.conflict_service import detect_conflicts, list_conflicts, resolve_conflict
 from services.notification_service import list_notifications, refresh_environment_alerts, resolve_notification
 from services.notification_service import notify_once
+from services.dataset_service import dataset_bundle, generate_sample_datasets, save_sample_datasets
 from services.railway_service import (OperationError, assign_platform, change_schedule_dwell,
     create_platform, create_section, create_section_reservation, create_station, create_train,
     delete_train, list_platforms, list_schedules, list_sections, list_section_reservations,
@@ -32,20 +33,26 @@ from services.railway_service import (OperationError, assign_platform, change_sc
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
+px.defaults.template = "plotly_white"
 
 
 st.set_page_config(page_title="Railway Traffic Control", page_icon="🚆", layout="wide")
 st.markdown("""
 <style>
-  .stApp { background: #f3f6fb; }
+  .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
+      background: #f3f6fb !important; color: #172b4d !important; }
+  [data-testid="stMarkdownContainer"], [data-testid="stHeading"],
+  [data-testid="stWidgetLabel"], [data-testid="stMetricLabel"],
+  [data-testid="stMetricValue"], [data-testid="stMetricDelta"] { color: #172b4d !important; }
   [data-testid="stSidebar"] { background: #10233f; }
   [data-testid="stSidebar"] * { color: #f4f7fb; }
   .hero { background: linear-gradient(110deg,#10233f,#1767a5); color:white;
           padding:1.4rem 1.7rem; border-radius:14px; margin-bottom:1rem; }
   .hero h1 { margin:0; font-size:1.8rem; }
   .hero p { margin:.4rem 0 0 0; opacity:.86; }
-  div[data-testid="stMetric"] { background:#fff; border:1px solid #e3eaf3;
-      padding:14px 16px; border-radius:12px; }
+  div[data-testid="stMetric"] { background:#fff !important; color:#172b4d !important;
+      border:1px solid #dbe4ef; padding:14px 16px; border-radius:12px; }
+  div[data-testid="stMetric"] label, div[data-testid="stMetric"] div { color:#172b4d !important; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -791,6 +798,40 @@ def _render_reports():
                 st.info("No records yet.")
 
 
+def _render_datasets():
+    st.write("Download the reproducible simulated network records and synthetic ML training sample.")
+    st.warning("These CSVs are generated sample data, not observations from real railway operations.")
+    datasets = generate_sample_datasets()
+    summary = pd.DataFrame([{"Dataset":name,"Rows":len(frame),"Columns":len(frame.columns),
+        "Approx. size (KB)":round(len(frame.to_csv(index=False).encode("utf-8"))/1024,1)}
+        for name,frame in datasets.items()])
+    st.dataframe(summary, hide_index=True, width="stretch")
+    c1,c2 = st.columns(2)
+    c1.download_button("Download all datasets (.zip)", data=dataset_bundle(datasets),
+        file_name="railway_sample_datasets.zip", mime="application/zip", type="primary")
+    selected = st.selectbox("Preview a dataset", list(datasets))
+    frame = datasets[selected]
+    st.dataframe(frame.head(25), hide_index=True, width="stretch")
+    c2.download_button("Download selected CSV", data=frame.to_csv(index=False),
+        file_name=selected, mime="text/csv", key="dataset-csv-download")
+    if st.button("Save CSVs into this project's data/sample_data folder"):
+        try:
+            saved_paths = save_sample_datasets()
+            st.success(f"Saved {len(saved_paths)} CSV files to {saved_paths[0].parent}")
+        except OSError:
+            logger.exception("Unable to save sample dataset files")
+            st.error("Could not write dataset files here. Use the download buttons to save them to your computer.")
+    st.caption("Save-to-folder works for local runs. On Streamlit Community Cloud, download the ZIP because app storage is temporary.")
+    uploaded = st.file_uploader("Preview your own CSV (preview only)", type=["csv"])
+    if uploaded is not None:
+        try:
+            uploaded_frame = pd.read_csv(uploaded)
+            st.write(f"Uploaded preview: {len(uploaded_frame):,} rows · {len(uploaded_frame.columns)} columns")
+            st.dataframe(uploaded_frame.head(25), hide_index=True, width="stretch")
+        except (ValueError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+            st.error(f"Unable to read this CSV: {exc}")
+
+
 def _render_admin_summary():
     st.info("Local demo build: forms write to SQLite. Streamlit Community Cloud does not guarantee persistence of local files; use a managed database before relying on saved operational records.")
 
@@ -799,7 +840,7 @@ def full_main():
     pages = ["Overview", "Live Train Monitoring", "Railway Network Map", "Section Traffic Monitoring",
         "Platform Management", "Conflict Detection", "AI Congestion Prediction", "Optimal Route Recommendations",
         "Train Priority Management", "Weather Monitoring", "Dwell Time Analytics", "What-if Simulation",
-        "Notification Center", "Reports and Analytics"]
+        "Notification Center", "Reports and Analytics", "Datasets and Downloads"]
     st.sidebar.title("🚆 Rail Control")
     st.sidebar.caption("SIH25022 · Simulated decision-support environment")
     page = st.sidebar.radio("Control-room pages", pages)
@@ -814,7 +855,8 @@ def full_main():
         "AI Congestion Prediction": _render_congestion, "Optimal Route Recommendations": _render_routes,
         "Train Priority Management": _render_priority, "Weather Monitoring": _render_weather,
         "Dwell Time Analytics": _render_dwell, "What-if Simulation": _render_simulation,
-        "Notification Center": _render_notifications, "Reports and Analytics": _render_reports}
+        "Notification Center": _render_notifications, "Reports and Analytics": _render_reports,
+        "Datasets and Downloads": _render_datasets}
     dispatch[page]()
     _render_admin_summary()
 

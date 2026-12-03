@@ -10,7 +10,7 @@ SIH25022-inspired Streamlit application for managing a simulated railway network
 
 Source code: [Vaibhav123776/Capstone on GitHub](https://github.com/Vaibhav123776/Capstone).
 
-Use the page selector in the left sidebar to open any of the 14 control-room pages. The app has no login, so anyone with the public link can change the current demo data. Streamlit Community Cloud's local SQLite file is temporary; edits may reset when the app restarts or redeploys. Use the local setup below when you need saved records.
+Use the page selector in the left sidebar to open any of the 15 control-room pages. The app has no login, so anyone with the public link can change the current demo data. Streamlit Community Cloud's local SQLite file is temporary; edits may reset when the app restarts or redeploys. Use the local setup below when you need saved records.
 
 ## Run it on Windows
 
@@ -43,6 +43,7 @@ To stop the local server, focus the PowerShell window and press **Ctrl+C**. Loca
 10. **Weather Monitoring** and **Dwell Time Analytics**: add a simulated weather record or adjust a stop's dwell time.
 11. **What-if Simulation**: change arrival/departure, delay, platform, priority, weather buffer, section availability, or section load. Compare the scenario, then click **Save this simulation run** to save only the scenario record.
 12. **Notification Center**: review and resolve alerts. **Reports and Analytics**: download CSV files for trains, schedules, conflicts, decisions, optimizations, and simulation runs.
+13. **Datasets and Downloads**: preview and download a ZIP or individual CSV. Click **Save CSVs into this project's data/sample_data folder** when running locally. You can upload another CSV for a read-only preview.
 
 Most changes in local development persist in SQLite across app restarts. What-if changes remain a preview; saving a run does not apply them to schedules or reservations.
 
@@ -52,6 +53,7 @@ Most changes in local development persist in SQLite across app restarts. What-if
 - `DATABASE_URL` can override the SQLAlchemy connection string. `.env.example` shows the local SQLite setting; copy it to `.env` only if you need local environment overrides.
 - `python -m database.init_db` creates tables and applies small additive migrations for earlier demo databases.
 - `python -m database.seed_data` creates deterministic sample records only when needed. It covers 10 stations, 16 sections, 25 trains, platform schedules, conflicts, reservations, weather, and positions.
+- Ready-to-use simulated CSV datasets are in `data/sample_data/`. Regenerate them with `python -m services.dataset_service`. The ML sample has 2,400 generated rows.
 - `data/*.db` is ignored by Git so personal/local data is not uploaded.
 
 For shared, durable cloud records, configure a managed database through Streamlit secrets and use a PostgreSQL SQLAlchemy URL. Do not rely on Streamlit Community Cloud's local SQLite file for persistence across restarts. Back up local SQLite files before moving or resetting them.
@@ -73,5 +75,6 @@ With dependencies installed, run:
 - Random Forest congestion and delay demonstration with holdout metrics; training and prediction data are synthetic, so the reported metrics are not real-railway accuracy.
 - Direction-aware Dijkstra and deterministic Ant Colony route recommendations, plus OR-Tools CP-SAT platform planning.
 - Weather impact buffers, dwell-time summaries, train priority ranking, human decision audit, what-if simulation, and CSV exports.
+- A dataset center that previews, downloads, and saves simulated CSV bundles, plus previews user-uploaded CSVs without importing them into the app database.
 
 The system is a single-process demo. It has no user authentication, live railway feed, multi-user synchronization, or operational authority. For a real deployment, add access control, a durable shared database, migrations, audit/security review, and authorized integrations before exposing real data.
