@@ -4,7 +4,8 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 
 from database.db import SessionLocal
-from database.models import DatasetImportState, Platform, RailwaySection, Schedule, SectionReservation, Station, Train, TrainPosition, WeatherRecord
+from database.dataset_models import DatasetImportState
+from database.models import Platform, RailwaySection, Schedule, SectionReservation, Station, Train, TrainPosition, WeatherRecord
 
 BASE_TIME = datetime(2026, 12, 3, 8, 0)
 STATIONS = [

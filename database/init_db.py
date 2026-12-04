@@ -1,6 +1,6 @@
 from sqlalchemy import inspect, text
 
-from database import models  # noqa: F401 - registers mapped tables
+from database import dataset_models, models  # noqa: F401 - registers mapped tables
 from database.db import Base, engine
 
 

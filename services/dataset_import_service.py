@@ -9,10 +9,11 @@ import pandas as pd
 from sqlalchemy import delete, select
 
 from database.db import SessionLocal
+from database.dataset_models import DatasetImportState
 from database.models import (
-    Conflict, DatasetImportState, Notification, OperatorDecision, OptimizationResult,
-    Platform, RailwaySection, Schedule, SectionReservation, SimulationRun, Station,
-    Train, TrainPosition, WeatherRecord,
+    Conflict, Notification, OperatorDecision, OptimizationResult, Platform,
+    RailwaySection, Schedule, SectionReservation, SimulationRun, Station, Train,
+    TrainPosition, WeatherRecord,
 )
 
 REQUIRED_FILES = {
