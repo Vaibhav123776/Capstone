@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 
 from database.db import SessionLocal
-from database.models import Platform, RailwaySection, Schedule, SectionReservation, Station, Train, TrainPosition, WeatherRecord
+from database.models import DatasetImportState, Platform, RailwaySection, Schedule, SectionReservation, Station, Train, TrainPosition, WeatherRecord
 
 BASE_TIME = datetime(2026, 12, 3, 8, 0)
 STATIONS = [
@@ -21,6 +21,9 @@ CATEGORIES = ["Superfast", "Express", "Passenger", "Freight"]
 
 def seed_database():
     with SessionLocal() as session:
+        # An imported bundle is authoritative, including tables it intentionally left empty.
+        if session.scalar(select(DatasetImportState.id).limit(1)) is not None:
+            return
         if session.scalar(select(Station.id).limit(1)) is not None:
             _seed_section_reservations(session)
             _seed_train_positions(session)

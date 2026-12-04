@@ -2,6 +2,7 @@
 from functools import lru_cache
 
 import numpy as np
+import pandas as pd
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.metrics import accuracy_score, mean_absolute_error, roc_auc_score
 from sklearn.model_selection import train_test_split
@@ -45,10 +46,50 @@ def train_and_evaluate():
     return classifier, regressor, metrics
 
 
-def predict_congestion(features):
+def train_and_evaluate_frame(frame):
+    """Fit the congestion models using an uploaded, labeled training CSV."""
+    required = set(FEATURES) | {"congestion_label", "expected_delay_minutes"}
+    missing = sorted(required - set(frame.columns))
+    if missing:
+        raise ValueError("Training CSV is missing columns: " + ", ".join(missing))
+    data = frame[list(FEATURES) + ["congestion_label", "expected_delay_minutes"]].copy()
+    for column in data.columns:
+        data[column] = pd.to_numeric(data[column], errors="coerce")
+    values = data.to_numpy(dtype=float)
+    if not np.isfinite(values).all():
+        raise ValueError("Training CSV must contain finite numeric values only.")
+    raw_labels = data["congestion_label"].to_numpy(dtype=float)
+    if not np.equal(raw_labels, np.floor(raw_labels)).all():
+        raise ValueError("congestion_label must contain whole numbers, 0 or 1.")
+    labels = raw_labels.astype(int)
+    if not np.isin(labels, [0, 1]).all():
+        raise ValueError("congestion_label must contain only 0 or 1.")
+    if len(data) < 20 or min(np.sum(labels == 0), np.sum(labels == 1)) < 4:
+        raise ValueError("Training CSV needs at least 20 rows and four examples of each label.")
+    x = data[FEATURES].to_numpy(dtype=float)
+    delay = data["expected_delay_minutes"].to_numpy(dtype=float)
+    x_train, x_test, y_train, y_test, d_train, d_test = train_test_split(
+        x, labels, delay, test_size=0.25, random_state=42, stratify=labels)
+    classifier = RandomForestClassifier(n_estimators=160, max_depth=9, min_samples_leaf=3,
+        class_weight="balanced", random_state=42)
+    regressor = RandomForestRegressor(n_estimators=160, max_depth=9, min_samples_leaf=3,
+        random_state=42)
+    classifier.fit(x_train, y_train)
+    regressor.fit(x_train, d_train)
+    probabilities = classifier.predict_proba(x_test)[:, 1]
+    metrics = {"accuracy": float(accuracy_score(y_test, probabilities >= 0.5)),
+        "roc_auc": float(roc_auc_score(y_test, probabilities)),
+        "delay_mae_minutes": float(mean_absolute_error(d_test, regressor.predict(x_test))),
+        "test_rows": int(len(y_test)), "training_rows": int(len(y_train)),
+        "data_note": "Metrics use a holdout split from the uploaded labeled CSV; they depend on the uploaded data and labels and are not independently validated."}
+    return classifier, regressor, metrics
+
+
+def predict_congestion(features, model_bundle=None):
     x = np.array([[float(features.get(name, 0)) for name in FEATURES]])
-    classifier, regressor, metrics = train_and_evaluate()
-    return {"probability": float(classifier.predict_proba(x)[0, 1]),
-        "label": "High" if classifier.predict_proba(x)[0, 1] >= 0.5 else "Normal",
+    classifier, regressor, metrics = model_bundle or train_and_evaluate()
+    probability = float(classifier.predict_proba(x)[0, 1])
+    return {"probability": probability,
+        "label": "High" if probability >= 0.5 else "Normal",
         "expected_delay_minutes": float(regressor.predict(x)[0]), "metrics": metrics,
-        "model_note": "Synthetic-data demonstration only; not an operationally validated forecast."}
+        "model_note": metrics["data_note"]}

@@ -1,5 +1,8 @@
 """Streamlit control-room dashboard for the simulated railway network."""
 from datetime import datetime, timedelta
+from io import StringIO
+import hashlib
+import json
 import logging
 import pandas as pd
 import plotly.express as px
@@ -13,7 +16,7 @@ from database.init_db import initialize_database
 from database.models import Platform, RailwaySection, Schedule, Station, Train, WeatherRecord
 from database.models import Conflict, Notification, OptimizationResult, OperatorDecision, SectionReservation, SimulationRun
 from database.seed_data import seed_database
-from ai_models.congestion_model import FEATURES, predict_congestion, train_and_evaluate
+from ai_models.congestion_model import FEATURES, predict_congestion, train_and_evaluate, train_and_evaluate_frame
 from modules.dwell_time_optimization.analytics import summarize_dwell
 from modules.simulation.engine import simulate_schedule
 from modules.train_priority.scheduler import rank_trains
@@ -25,6 +28,7 @@ from services.conflict_service import detect_conflicts, list_conflicts, resolve_
 from services.notification_service import list_notifications, refresh_environment_alerts, resolve_notification
 from services.notification_service import notify_once
 from services.dataset_service import dataset_bundle, generate_sample_datasets, save_sample_datasets
+from services.dataset_import_service import DatasetImportError, export_current_dataset_frames, get_active_dataset_state, import_dataset_bundle, preview_dataset_bundle
 from services.railway_service import (OperationError, assign_platform, change_schedule_dwell,
     create_platform, create_section, create_section_reservation, create_station, create_train,
     delete_train, list_platforms, list_schedules, list_sections, list_section_reservations,
@@ -34,6 +38,12 @@ from services.railway_service import (OperationError, assign_platform, change_sc
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 px.defaults.template = "plotly_white"
+
+@st.cache_resource
+def _fit_uploaded_dataset_model(training_json):
+    return train_and_evaluate_frame(pd.read_json(StringIO(training_json)))
+
+
 
 
 st.set_page_config(page_title="Railway Traffic Control", page_icon="🚆", layout="wide")
@@ -567,9 +577,20 @@ def _render_conflicts():
 
 
 def _render_congestion():
-    st.warning("Demonstration ML only: this baseline trains on generated synthetic data. Its scores are not evidence of performance on real railway data.")
-    classifier, regressor, metrics = train_and_evaluate()
-    st.subheader("Synthetic holdout evaluation")
+    dataset_state = get_active_dataset_state(include_training=True)
+    if dataset_state and dataset_state.get("training_data"):
+        training_json = json.dumps(dataset_state["training_data"], sort_keys=True, separators=(",", ":"), allow_nan=False)
+        model_bundle = _fit_uploaded_dataset_model(training_json)
+        st.success(f"Using the training CSV from uploaded dataset: {dataset_state['dataset_name']}.")
+    else:
+        model_bundle = train_and_evaluate()
+        if dataset_state:
+            st.info("The uploaded bundle had no training CSV; the built-in generated-data model is being used.")
+        else:
+            st.warning("Demonstration ML only: this baseline trains on generated synthetic data.")
+    classifier, regressor, metrics = model_bundle
+    st.caption(metrics["data_note"])
+    st.subheader("Holdout model evaluation")
     cols = st.columns(4)
     cols[0].metric("Accuracy", f"{metrics['accuracy']:.1%}")
     cols[1].metric("ROC AUC", f"{metrics['roc_auc']:.3f}")
@@ -596,7 +617,7 @@ def _render_congestion():
             "capacity": sec["capacity"], "hour_of_day": hour,
             "priority_mean": priority_means.get(sec["id"], 3.0),
             "weather_impact": weather_severity}
-        prediction = predict_congestion(features)
+        prediction = predict_congestion(features, model_bundle=model_bundle)
         rows.append({"Section": sec["code"], "Reservations": features["trains_in_section"],
             "Capacity": sec["capacity"], "Congestion": prediction["label"],
             "Probability": round(prediction["probability"], 3),
@@ -841,38 +862,84 @@ def _render_reports():
 
 
 def _render_datasets():
-    st.write("Download the reproducible simulated network records and synthetic ML training sample.")
-    st.warning("These CSVs are generated sample data, not observations from real railway operations.")
-    datasets = generate_sample_datasets()
-    summary = pd.DataFrame([{"Dataset":name,"Rows":len(frame),"Columns":len(frame.columns),
-        "Approx. size (KB)":round(len(frame.to_csv(index=False).encode("utf-8"))/1024,1)}
-        for name,frame in datasets.items()])
-    st.dataframe(summary, hide_index=True, width="stretch")
-    c1,c2 = st.columns(2)
-    c1.download_button("Download all datasets (.zip)", data=dataset_bundle(datasets),
-        file_name="railway_sample_datasets.zip", mime="application/zip", type="primary")
-    selected = st.selectbox("Preview a dataset", list(datasets))
-    frame = datasets[selected]
-    st.dataframe(frame.head(25), hide_index=True, width="stretch")
-    c2.download_button("Download selected CSV", data=frame.to_csv(index=False),
-        file_name=selected, mime="text/csv", key="dataset-csv-download")
-    if st.button("Save CSVs into this project's data/sample_data folder"):
-        try:
-            saved_paths = save_sample_datasets()
-            st.success(f"Saved {len(saved_paths)} CSV files to {saved_paths[0].parent}")
-        except OSError:
-            logger.exception("Unable to save sample dataset files")
-            st.error("Could not write dataset files here. Use the download buttons to save them to your computer.")
-    st.caption("Save-to-folder works for local runs. On Streamlit Community Cloud, download the ZIP because app storage is temporary.")
-    uploaded = st.file_uploader("Preview your own CSV (preview only)", type=["csv"])
-    if uploaded is not None:
-        try:
-            uploaded_frame = pd.read_csv(uploaded)
-            st.write(f"Uploaded preview: {len(uploaded_frame):,} rows · {len(uploaded_frame.columns)} columns")
-            st.dataframe(uploaded_frame.head(25), hide_index=True, width="stretch")
-        except (ValueError, pd.errors.ParserError, UnicodeDecodeError) as exc:
-            st.error(f"Unable to read this CSV: {exc}")
+    st.subheader("Active application data")
+    active_state = get_active_dataset_state()
+    if active_state:
+        st.success(f"Active dataset: {active_state['dataset_name']} · imported {active_state['imported_at']:%Y-%m-%d %H:%M}")
+        st.dataframe(pd.DataFrame([{"File":name,"Rows":rows} for name,rows in active_state["counts"].items()]),
+            hide_index=True, width="stretch")
+    else:
+        st.info("The application is using its seeded sample railway network.")
+    st.download_button("Download current application data (.zip)",
+        data=dataset_bundle(export_current_dataset_frames()),
+        file_name="railway_active_dataset.zip", mime="application/zip", type="primary")
 
+    with st.expander("Download sample templates"):
+        st.caption("Keep the filenames and column headers when preparing a full upload.")
+        datasets = generate_sample_datasets()
+        summary = pd.DataFrame([{"Dataset":name,"Rows":len(frame),"Columns":len(frame.columns)}
+            for name,frame in datasets.items()])
+        st.dataframe(summary, hide_index=True, width="stretch")
+        c1,c2 = st.columns(2)
+        c1.download_button("Download sample bundle (.zip)", data=dataset_bundle(datasets),
+            file_name="railway_sample_datasets.zip", mime="application/zip")
+        selected = st.selectbox("Preview a sample dataset", list(datasets))
+        frame = datasets[selected]
+        st.dataframe(frame.head(25), hide_index=True, width="stretch")
+        c2.download_button("Download selected sample CSV", data=frame.to_csv(index=False),
+            file_name=selected, mime="text/csv", key="dataset-csv-download")
+        if st.button("Save sample CSVs into this project's data/sample_data folder"):
+            try:
+                saved_paths = save_sample_datasets()
+                st.success(f"Saved {len(saved_paths)} sample CSV files to {saved_paths[0].parent}")
+            except OSError:
+                logger.exception("Unable to save sample dataset files")
+                st.error("Could not write dataset files here. Use the download buttons to save them to your computer.")
+
+    st.divider()
+    st.subheader("Upload a full dataset bundle")
+    st.write("Upload the ZIP downloaded from this page after replacing its CSV contents. The app validates the linked tables before applying the data.")
+    st.warning("Applying a bundle replaces stations, sections, trains, schedules, reservations, and weather. It also clears old conflicts, alerts, optimization results, decisions, and simulation history. Hosted demo data are shared.")
+    uploaded = st.file_uploader("Railway dataset ZIP", type=["zip"], key="dataset-bundle-upload")
+    if uploaded is None:
+        return
+    payload = uploaded.getvalue()
+    try:
+        preview = preview_dataset_bundle(payload)
+    except DatasetImportError as exc:
+        st.error(str(exc))
+        return
+    st.success("Bundle is valid. Review the row counts, then confirm to apply it.")
+    st.dataframe(pd.DataFrame([{"File":name,"Rows":rows} for name,rows in preview["counts"].items()]),
+        hide_index=True, width="stretch")
+    st.dataframe(preview["frames"]["trains.csv"].head(10), hide_index=True, width="stretch")
+    if "synthetic_congestion_training.csv" not in preview["frames"]:
+        st.info("No model-training CSV was included. The app will use its built-in generated-data model.")
+    confirmation_key = hashlib.sha256(payload).hexdigest()[:16]
+    confirmed = st.checkbox("I understand this replaces the active application dataset.", key=f"confirm-dataset-replacement-{confirmation_key}")
+    if st.button("Apply dataset to all pages", type="primary", disabled=not confirmed):
+        try:
+            result = import_dataset_bundle(payload, uploaded.name)
+            try:
+                detect_conflicts()
+                refresh_environment_alerts()
+                suffix = " Conflicts and alerts were recalculated."
+            except Exception:
+                logger.exception("Imported data, but derived conflict refresh failed")
+                suffix = " Records were imported; use Conflict Detection to recalculate."
+            for key in ("platform_plan","last_route","simulation_result"):
+                st.session_state.pop(key, None)
+            st.session_state["dataset_import_flash"] = (
+                f"Imported {result['dataset_name']}: {result['counts'].get('trains.csv',0)} trains, "
+                f"{result['counts'].get('stations.csv',0)} stations, and "
+                f"{result['counts'].get('sections.csv',0)} sections.{suffix}"
+            )
+            st.rerun()
+        except DatasetImportError as exc:
+            st.error(str(exc))
+        except Exception as exc:
+            logger.exception("Dataset import failed")
+            st.error(f"Import failed; the previous dataset was kept. Details: {exc}")
 
 def _render_admin_summary():
     st.info("Local demo build: forms write to SQLite. Streamlit Community Cloud does not guarantee persistence of local files; use a managed database before relying on saved operational records.")
@@ -892,6 +959,9 @@ def full_main():
         'No signalling or real train movement control.</div>',
         unsafe_allow_html=True,
     )
+    active_dataset = get_active_dataset_state()
+    active_name = active_dataset["dataset_name"] if active_dataset else "Built-in sample network"
+    st.sidebar.caption(f"Active dataset: {active_name}")
     st.sidebar.caption(f"SQLite file: {__import__('config.settings', fromlist=['PROJECT_ROOT']).PROJECT_ROOT / 'data' / 'railway.db'}")
     st.markdown(
         f'<div class="hero"><div class="hero-top"><span class="hero-kicker">RAILWAY OPERATIONS CENTER</span>'
@@ -899,6 +969,9 @@ def full_main():
         f'<h1>{page}</h1><p>Traffic management · Decision support for a simulated network</p></div>',
         unsafe_allow_html=True,
     )
+    dataset_flash = st.session_state.pop("dataset_import_flash", None)
+    if dataset_flash:
+        st.success(dataset_flash)
     dispatch = {
         "Overview": _render_overview, "Live Train Monitoring": _render_train_monitoring,
         "Railway Network Map": _render_map, "Section Traffic Monitoring": _render_section_traffic,

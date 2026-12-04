@@ -43,7 +43,7 @@ To stop the local server, focus the PowerShell window and press **Ctrl+C**. Loca
 10. **Weather Monitoring** and **Dwell Time Analytics**: add a simulated weather record or adjust a stop's dwell time.
 11. **What-if Simulation**: change arrival/departure, delay, platform, priority, weather buffer, section availability, or section load. Compare the scenario, then click **Save this simulation run** to save only the scenario record.
 12. **Notification Center**: review and resolve alerts. **Reports and Analytics**: download CSV files for trains, schedules, conflicts, decisions, optimizations, and simulation runs.
-13. **Datasets and Downloads**: preview and download a ZIP or individual CSV. Click **Save CSVs into this project's data/sample_data folder** when running locally. You can upload another CSV for a read-only preview.
+13. **Datasets and Downloads**: download the sample ZIP, keep its six operational CSV filenames and headers, edit the rows, then upload the ZIP. Review the preview, check the replacement confirmation, and click **Apply dataset to all pages**. The app validates links between stations, sections, trains, schedules, reservations, and weather before replacing the active records together. Conflicts and weather alerts are recalculated; other pages then read the imported records from SQLite. A single unrelated CSV cannot populate every page. On the AI Congestion Prediction page, an included synthetic_congestion_training.csv trains the model from its labels; without it, the demonstration model remains active. You can also download a ZIP of the current active data or save sample CSV files locally.
 
 Most changes in local development persist in SQLite across app restarts. What-if changes remain a preview; saving a run does not apply them to schedules or reservations.
 
@@ -72,9 +72,9 @@ With dependencies installed, run:
 - Station, railway section, track/capacity/headway, platform, schedule, and reservation management.
 - Simulated section entry/exit events and train-position map markers.
 - Platform overlap/headway, section capacity/physical-track, and delay-induced conflict detection with persistent, deduplicated notifications.
-- Random Forest congestion and delay demonstration with holdout metrics; training and prediction data are synthetic, so the reported metrics are not real-railway accuracy.
+- Random Forest congestion and delay estimates: the model uses generated sample data by default, or the labeled training CSV in an uploaded bundle. Holdout metrics depend on the selected data and labels and are not independently validated.
 - Direction-aware Dijkstra and deterministic Ant Colony route recommendations, plus OR-Tools CP-SAT platform planning.
 - Weather impact buffers, dwell-time summaries, train priority ranking, human decision audit, what-if simulation, and CSV exports.
-- A dataset center that previews, downloads, and saves simulated CSV bundles, plus previews user-uploaded CSVs without importing them into the app database.
+- A dataset center that previews, downloads, and saves CSV bundles, and validates/imports a complete ZIP so the dashboard pages use the uploaded railway records.
 
 The system is a single-process demo. It has no user authentication, live railway feed, multi-user synchronization, or operational authority. For a real deployment, add access control, a durable shared database, migrations, audit/security review, and authorized integrations before exposing real data.
