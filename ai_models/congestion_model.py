@@ -85,6 +85,26 @@ def train_and_evaluate_frame(frame):
     return classifier, regressor, metrics
 
 
+
+def predict_congestion_from_operational_data(features):
+    """Return a transparent advisory estimate from the currently uploaded operational records."""
+    capacity = max(1.0, float(features.get("capacity", 1)))
+    occupancy = max(0.0, float(features.get("trains_in_section", 0))) / capacity
+    traffic = max(0.0, float(features.get("arrivals_per_hour", 0)) +
+        float(features.get("departures_per_hour", 0)))
+    delay = max(0.0, float(features.get("historical_delay_minutes", 0)))
+    weather = max(0.0, float(features.get("weather_impact", 0)))
+
+    # This is an interpretable heuristic, not a learned or validated prediction.
+    score = (-2.4 + 1.2 * min(occupancy, 2.0) + 0.12 * min(traffic, 12.0)
+        + 0.035 * min(delay, 90.0) + 0.035 * min(weather, 45.0))
+    probability = float(1.0 / (1.0 + np.exp(-score)))
+    expected_delay = max(0.0, 5.0 * max(0.0, occupancy - 0.5)
+        + 0.25 * traffic + 0.35 * delay + 0.2 * weather - 2.0)
+    return {"probability": probability, "label": "High" if probability >= 0.5 else "Normal",
+        "expected_delay_minutes": expected_delay,
+        "model_note": "Rules-based estimate from active uploaded operational records; not trained or validated."}
+
 def predict_congestion(features, model_bundle=None):
     x = np.array([[float(features.get(name, 0)) for name in FEATURES]])
     classifier, regressor, metrics = model_bundle or train_and_evaluate()

@@ -16,7 +16,8 @@ from database.init_db import initialize_database
 from database.models import Platform, RailwaySection, Schedule, Station, Train, WeatherRecord
 from database.models import Conflict, Notification, OptimizationResult, OperatorDecision, SectionReservation, SimulationRun
 from database.seed_data import seed_database
-from ai_models.congestion_model import FEATURES, predict_congestion, train_and_evaluate, train_and_evaluate_frame
+from ai_models.congestion_model import (FEATURES, predict_congestion, predict_congestion_from_operational_data,
+    train_and_evaluate, train_and_evaluate_frame)
 from modules.dwell_time_optimization.analytics import summarize_dwell
 from modules.simulation.engine import simulate_schedule
 from modules.train_priority.scheduler import rank_trains
@@ -325,16 +326,18 @@ def _render_train_monitoring():
     with st.expander("Edit train details and schedule state"):
         with st.form("edit_train_form"):
             name = st.text_input("Train name", selected["name"])
-            category = st.selectbox("Category", ["Emergency", "Superfast", "Express", "Passenger", "Freight"],
-                index=["Emergency", "Superfast", "Express", "Passenger", "Freight"].index(selected["category"]) if selected["category"] in ["Emergency", "Superfast", "Express", "Passenger", "Freight"] else 1)
+            categories = sorted({"Emergency", "Superfast", "Express", "Passenger", "Freight"} |
+                {str(train["category"]) for train in trains if train.get("category")})
+            category = st.selectbox("Category", categories, index=categories.index(selected["category"]))
             c1,c2,c3 = st.columns(3)
             source = c1.selectbox("Source", list(station_map), index=list(station_map).index(label_by_id[selected["source_station_id"]]))
             destination = c2.selectbox("Destination", list(station_map), index=list(station_map).index(label_by_id[selected["destination_station_id"]]))
             status = c3.selectbox("Status", ["scheduled", "running", "delayed", "completed", "cancelled"], index=["scheduled", "running", "delayed", "completed", "cancelled"].index(selected["status"]) if selected["status"] in ["scheduled", "running", "delayed", "completed", "cancelled"] else 0)
             c4,c5,c6 = st.columns(3)
             priority = c4.selectbox("Priority", [1,2,3,4,5], index=min(4,max(0,selected["priority"]-1)))
-            delay = c5.number_input("Delay minutes", min_value=0, max_value=1440, value=selected["delay_minutes"])
-            speed = c6.number_input("Speed km/h (simulated)", min_value=0.0, max_value=250.0, value=float(selected["speed_kmph"]), step=5.0)
+            delay = c5.number_input("Delay minutes", min_value=0, value=int(selected["delay_minutes"]))
+            speed = c6.number_input("Speed km/h (simulated)", min_value=0.0,
+                value=float(selected["speed_kmph"]), step=5.0)
             emergency = st.checkbox("Emergency priority override", value=selected["is_emergency"])
             if st.form_submit_button("Save train changes"):
                 _action(lambda: (update_train(selected["id"], name=name, category=category,
@@ -355,7 +358,9 @@ def _render_train_monitoring():
             number = st.text_input("Train number")
             name = st.text_input("New train name")
             c1,c2,c3 = st.columns(3)
-            category = c1.selectbox("New train category", ["Emergency", "Superfast", "Express", "Passenger", "Freight"])
+            categories = sorted({"Emergency", "Superfast", "Express", "Passenger", "Freight"} |
+                {str(train["category"]) for train in trains if train.get("category")})
+            category = c1.selectbox("New train category", categories)
             source = c2.selectbox("New train source", list(station_map))
             destination = c3.selectbox("New train destination", list(station_map), index=1 if len(station_map)>1 else 0)
             priority = st.selectbox("Initial priority (1 highest)", [1,2,3,4,5], index=2)
@@ -397,9 +402,9 @@ def _render_section_traffic():
                 selection = st.selectbox("Section to update", list(section_map))
                 current = section_map[selection]
                 c1,c2,c3,c4 = st.columns(4)
-                capacity = c1.number_input("Declared capacity", min_value=1, max_value=20, value=current["capacity"])
-                tracks = c2.number_input("Physical track count", min_value=1, max_value=10, value=current["tracks"])
-                headway = c3.number_input("Minimum headway min", min_value=1, max_value=180, value=current["headway_minutes"])
+                capacity = c1.number_input("Declared capacity", min_value=1, value=int(current["capacity"]))
+                tracks = c2.number_input("Physical track count", min_value=1, value=int(current["tracks"]))
+                headway = c3.number_input("Minimum headway min", min_value=1, value=int(current["headway_minutes"]))
                 available = c4.checkbox("Available", value=current["is_available"])
                 if st.form_submit_button("Save section settings"):
                     _action(lambda: update_section(current["id"],capacity=capacity,tracks=tracks,
@@ -448,9 +453,9 @@ def _render_section_traffic():
                 destination = c2.selectbox("To", list(station_map), index=1 if len(station_map)>1 else 0)
                 c3, c4, c5, c6 = st.columns(4)
                 distance = c3.number_input("Distance km", min_value=.1, value=10.0)
-                capacity = c4.number_input("Declared capacity", min_value=1, max_value=20, value=1)
-                tracks = c5.number_input("Track count", min_value=1, max_value=10, value=1)
-                headway = c6.number_input("Minimum headway min", min_value=1, max_value=180, value=5)
+                capacity = c4.number_input("Declared capacity", min_value=1, value=1)
+                tracks = c5.number_input("Track count", min_value=1, value=1)
+                headway = c6.number_input("Minimum headway min", min_value=1, value=5)
                 direction = st.selectbox("Allowed direction", ["bidirectional", "forward", "reverse"])
                 if st.form_submit_button("Create section"):
                     _action(lambda: create_section(code=code, from_station_id=station_map[source],
@@ -492,7 +497,7 @@ def _render_map():
     if clicked:
         nearest = min(stations, key=lambda s: (s["latitude"]-clicked["lat"])**2+(s["longitude"]-clicked["lng"])**2)
         st.info(f"Selected station: {nearest['name']} ({nearest['code']}) · {nearest['latitude']:.3f}, {nearest['longitude']:.3f}")
-    st.caption("Simulated west-India network. Red means overlapping reservations reach declared capacity; green means the recorded peak stays below it. Map lines do not imply track interchangeability.")
+    st.caption("Map uses the stations, coordinates, sections, and train positions in the active dataset. Red means overlapping reservations reach declared capacity; green means the recorded peak stays below it. Map lines do not imply track interchangeability.")
 
 
 def _render_platforms():
@@ -529,7 +534,7 @@ def _render_platforms():
                     _action(lambda: update_schedule(selected_schedule["id"], arrival=arrival, departure=departure,
                         platform_id=platform_labels[chosen], change_platform=True), "Schedule and platform assignment saved.")
         platform_headway = st.number_input("Minimum platform headway for the plan (minutes)",
-            min_value=0, max_value=120, value=5, key="optimizer-platform-headway")
+            min_value=0, value=5, key="optimizer-platform-headway")
         if st.button("Calculate OR-Tools platform plan"):
             result = _action(lambda: optimize_platform_schedule(headway_minutes=platform_headway),
                 "Constraint plan calculated; it has not been applied.")
@@ -548,7 +553,7 @@ def _render_platforms():
 
 def _render_conflicts():
     c1, c2 = st.columns(2)
-    headway = c1.number_input("Configurable platform headway (minutes)", min_value=0, max_value=120, value=5)
+    headway = c1.number_input("Configurable platform headway (minutes)", min_value=0, value=5)
     if c2.button("Run conflict detection", type="primary"):
         _action(lambda: (detect_conflicts(headway_minutes=headway), refresh_environment_alerts()), "Conflict scan complete; unresolved duplicate alerts are updated in place.")
     conflicts = list_conflicts(unresolved_only=False)
@@ -578,59 +583,106 @@ def _render_conflicts():
 
 def _render_congestion():
     dataset_state = get_active_dataset_state(include_training=True)
+    model_bundle = None
     if dataset_state and dataset_state.get("training_data"):
         training_json = json.dumps(dataset_state["training_data"], sort_keys=True, separators=(",", ":"), allow_nan=False)
         model_bundle = _fit_uploaded_dataset_model(training_json)
-        st.success(f"Using the training CSV from uploaded dataset: {dataset_state['dataset_name']}.")
+        st.success(f"Using the labeled training CSV from the active dataset: {dataset_state['dataset_name']}.")
+        metrics = model_bundle[2]
+        st.caption(metrics["data_note"])
+        st.subheader("Holdout model evaluation")
+        cols = st.columns(4)
+        cols[0].metric("Accuracy", f"{metrics['accuracy']:.1%}")
+        cols[1].metric("ROC AUC", f"{metrics['roc_auc']:.3f}")
+        cols[2].metric("Delay MAE", f"{metrics['delay_mae_minutes']:.1f} min")
+        cols[3].metric("Test rows", metrics["test_rows"])
+    elif dataset_state:
+        st.info(f"Congestion is calculated from the active dataset ({dataset_state['dataset_name']}) using its reservation, schedule, train-delay, section-capacity, and weather records. This transparent estimate has no trained-model accuracy score.")
     else:
         model_bundle = train_and_evaluate()
-        if dataset_state:
-            st.info("The uploaded bundle had no training CSV; the built-in generated-data model is being used.")
-        else:
-            st.warning("Demonstration ML only: this baseline trains on generated synthetic data.")
-    classifier, regressor, metrics = model_bundle
-    st.caption(metrics["data_note"])
-    st.subheader("Holdout model evaluation")
-    cols = st.columns(4)
-    cols[0].metric("Accuracy", f"{metrics['accuracy']:.1%}")
-    cols[1].metric("ROC AUC", f"{metrics['roc_auc']:.3f}")
-    cols[2].metric("Delay MAE", f"{metrics['delay_mae_minutes']:.1f} min")
-    cols[3].metric("Test rows", metrics["test_rows"])
+        metrics = model_bundle[2]
+        st.warning("Demonstration ML only: no uploaded operational dataset is active, so this baseline uses generated sample data.")
+        st.caption(metrics["data_note"])
+        st.subheader("Holdout model evaluation")
+        cols = st.columns(4)
+        cols[0].metric("Accuracy", f"{metrics['accuracy']:.1%}")
+        cols[1].metric("ROC AUC", f"{metrics['roc_auc']:.3f}")
+        cols[2].metric("Delay MAE", f"{metrics['delay_mae_minutes']:.1f} min")
+        cols[3].metric("Test rows", metrics["test_rows"])
+
     loads, sections = section_loads(), list_sections()
-    stations = list_stations()
+    schedules = list_schedules()
+    records = weather_records()
     reservation_counts = {row["id"]: row["reserved_trains"] for row in loads}
-    schedule_count = len(list_schedules())
-    average_delay = dashboard_metrics()["average_delay"]
-    hour = st.slider("Time of day feature", 0, 23, 17)
-    weather_severity = st.slider("Weather impact buffer (minutes)", 0, 30, 5)
-    rows = []
+    schedule_hours = [item["arrival"].hour for item in schedules if item.get("arrival")]
+    default_hour = max(set(schedule_hours), key=schedule_hours.count) if schedule_hours else datetime.now().hour
+    hour = st.slider("Schedule hour to analyze", 0, 23, int(default_hour))
+    extra_weather = st.slider("Additional scenario weather buffer (minutes)", 0, 30, 0)
+
+    latest_weather = {}
+    for record in records:
+        latest_weather.setdefault(record["station_id"], record)
+    arrival_counts, departure_counts = {}, {}
+    for schedule in schedules:
+        station_id = schedule.get("station_id")
+        if not station_id:
+            continue
+        if schedule.get("arrival") and schedule["arrival"].hour == hour:
+            arrival_counts[station_id] = arrival_counts.get(station_id, 0) + 1
+        if schedule.get("departure") and schedule["departure"].hour == hour:
+            departure_counts[station_id] = departure_counts.get(station_id, 0) + 1
+
+    section_train_stats = {}
     with SessionLocal() as session:
-        priority_means = dict(session.execute(select(SectionReservation.section_id, func.avg(Train.priority))
-            .join(Train, SectionReservation.train_id == Train.id)
+        rows = session.execute(select(SectionReservation.section_id, func.avg(Train.priority),
+            func.avg(Train.delay_minutes)).join(Train, SectionReservation.train_id == Train.id)
             .where(SectionReservation.status.not_in(["cancelled", "completed"]))
-            .group_by(SectionReservation.section_id)).all())
+            .group_by(SectionReservation.section_id)).all()
+        section_train_stats = {section_id: {"priority": float(priority or 3), "delay": float(delay or 0)}
+            for section_id, priority, delay in rows}
+
+    rows = []
     for sec in sections:
+        stats = section_train_stats.get(sec["id"], {"priority": 3.0, "delay": 0.0})
+        from_weather = latest_weather.get(sec["from_station_id"], {})
+        to_weather = latest_weather.get(sec["to_station_id"], {})
+        weather_buffer = max(float(from_weather.get("impact_buffer_minutes", 0) or 0),
+            float(to_weather.get("impact_buffer_minutes", 0) or 0)) + extra_weather
+        arrivals = arrival_counts.get(sec["from_station_id"], 0)
+        departures = departure_counts.get(sec["to_station_id"], 0)
         features = {"trains_in_section": reservation_counts.get(sec["id"], 0),
-            "arrivals_per_hour": min(20, schedule_count // max(1, len(sections))),
-            "departures_per_hour": min(20, schedule_count // max(1, len(sections))),
-            "historical_delay_minutes": average_delay,
-            "capacity": sec["capacity"], "hour_of_day": hour,
-            "priority_mean": priority_means.get(sec["id"], 3.0),
-            "weather_impact": weather_severity}
-        prediction = predict_congestion(features, model_bundle=model_bundle)
-        rows.append({"Section": sec["code"], "Reservations": features["trains_in_section"],
-            "Capacity": sec["capacity"], "Congestion": prediction["label"],
-            "Probability": round(prediction["probability"], 3),
-            "Expected delay (min)": round(prediction["expected_delay_minutes"], 1)})
-    st.dataframe(pd.DataFrame(rows).sort_values("Probability", ascending=False), hide_index=True, use_container_width=True)
+            "arrivals_per_hour": arrivals, "departures_per_hour": departures,
+            "historical_delay_minutes": stats["delay"], "capacity": sec["capacity"],
+            "hour_of_day": hour, "priority_mean": stats["priority"],
+            "weather_impact": weather_buffer}
+        if model_bundle:
+            prediction = predict_congestion(features, model_bundle=model_bundle)
+            probability = prediction["probability"]
+            expected_delay = prediction["expected_delay_minutes"]
+            label = prediction["label"]
+        else:
+            prediction = predict_congestion_from_operational_data(features)
+            probability = prediction["probability"]
+            expected_delay = prediction["expected_delay_minutes"]
+            label = prediction["label"]
+        rows.append({"Section": sec["code"], "From": sec["from_station"], "To": sec["to_station"],
+            "Reservations": features["trains_in_section"], "Capacity": sec["capacity"],
+            "Arrivals this hour": arrivals, "Departures this hour": departures,
+            "Weather buffer (min)": round(weather_buffer, 1), "Congestion": label,
+            "Probability": round(probability, 3), "Expected delay (min)": round(expected_delay, 1)})
+
+    if rows:
+        st.dataframe(pd.DataFrame(rows).sort_values("Probability", ascending=False), hide_index=True, use_container_width=True)
     if st.button("Create alerts for high congestion probability"):
-        high=[row for row in rows if row["Probability"] >= 0.65]
+        high = [row for row in rows if row["Probability"] >= 0.65]
+        model_note = (metrics["data_note"] if model_bundle else
+            "Rules-based estimate calculated from the active dataset's operational records; not a trained or validated prediction.")
         for row in high:
-            notify_once(dedupe_key=f"congestion:{row['Section']}",severity="high" if row["Probability"]>=.8 else "medium",
-                category="congestion_prediction",message=f"Section {row['Section']} has demonstration congestion probability {row['Probability']:.0%}.",
-                details={"suggested_action":"Review section occupancy and controller-approved sequence.","model_note":"Synthetic-data demonstration only."})
+            notify_once(dedupe_key=f"congestion:{row['Section']}", severity="high" if row["Probability"] >= .8 else "medium",
+                category="congestion_prediction", message=f"Section {row['Section']} has estimated congestion probability {row['Probability']:.0%}.",
+                details={"suggested_action":"Review section occupancy and controller-approved sequence.", "model_note":model_note})
         st.success(f"Created or refreshed {len(high)} congestion alerts. No duplicate unresolved alerts were added.")
-    st.caption("Features: section reservations, arrivals/departures proxy, historical simulated delay, capacity, hour, average priority, and weather impact.")
+    st.caption("The active dataset supplies reservation load, section capacity, scheduled endpoint activity, recorded train delay and priority, and latest station weather. The uploaded training CSV is used when one is included.")
 
 
 def _render_routes():
@@ -644,7 +696,7 @@ def _render_routes():
         c1, c2, c3 = st.columns(3)
         source_label = c1.selectbox("Origin", labels)
         destination_label = c2.selectbox("Destination", labels, index=1)
-        priority = c3.selectbox("Train priority (1 highest)", [1,2,3,4], index=2)
+        priority = c3.selectbox("Train priority (1 highest)", [1,2,3,4,5], index=2)
         algorithm = st.selectbox("Algorithm", ["Dijkstra", "Ant Colony Optimization"])
         submitted = st.form_submit_button("Find feasible route")
     if submitted:
@@ -699,10 +751,12 @@ def _render_weather():
     station_map = {f"{s['code']} · {s['name']}": s["id"] for s in list_stations()}
     with st.form("weather_form"):
         station = st.selectbox("Station", list(station_map))
-        condition = st.selectbox("Simulated condition", ["clear", "cloudy", "rain", "fog", "storm"])
+        conditions = sorted({"clear", "cloudy", "rain", "fog", "storm"} |
+            {str(record["condition"]) for record in records if record.get("condition")})
+        condition = st.selectbox("Simulated condition", conditions)
         c1, c2 = st.columns(2)
-        visibility = c1.number_input("Visibility km", min_value=0.0, max_value=100.0, value=10.0)
-        rainfall = c2.number_input("Rainfall mm", min_value=0.0, max_value=500.0, value=0.0)
+        visibility = c1.number_input("Visibility km", min_value=0.0, value=10.0)
+        rainfall = c2.number_input("Rainfall mm", min_value=0.0, value=0.0)
         if st.form_submit_button("Record simulated weather"):
             impact = weather_impact(condition, visibility, rainfall)
             _action(lambda: update_weather(station_map[station], condition=condition,
@@ -721,7 +775,8 @@ def _render_dwell():
         choices = {f"{s['train']} · {s['station']} · {s['arrival']}": s for s in schedules}
         with st.form("dwell_form"):
             label = st.selectbox("Schedule stop", list(choices))
-            dwell = st.number_input("Proposed dwell minutes", min_value=0, max_value=240, value=choices[label]["dwell_minutes"])
+            current_dwell = int(choices[label]["dwell_minutes"])
+            dwell = st.number_input("Proposed dwell minutes", min_value=0, value=current_dwell)
             if st.form_submit_button("Apply dwell change"):
                 _action(lambda: change_schedule_dwell(choices[label]["id"], dwell), "Dwell schedule updated.")
                 _write_decision("dwell_update", {"schedule_id": choices[label]["id"], "dwell_minutes": dwell}, "accepted")
@@ -748,7 +803,13 @@ def _render_simulation():
         platform_options = {f"Keep current (platform {row['platform_id']})": row["platform_id"]}
         platform_options.update({f"{p['station_code']} · platform {p['number']}": p["id"] for p in station_platforms})
         platform_label = st.selectbox("Platform", list(platform_options))
-        weather_buffer = st.slider("Weather buffer minutes", 0, 30, 0)
+        latest_weather = {}
+        for record in weather_records():
+            latest_weather.setdefault(record["station_id"], record)
+        recorded_weather_buffer = int(latest_weather.get(row["station_id"], {}).get("impact_buffer_minutes", 0) or 0)
+        extra_weather_buffer = st.slider("Additional scenario weather buffer (minutes)", 0, 30, 0)
+        weather_buffer = recorded_weather_buffer + extra_weather_buffer
+        st.caption(f"Recorded weather at {row['station']}: {recorded_weather_buffer} minute advisory buffer; scenario total: {weather_buffer} minutes.")
         disabled = st.multiselect("Sections assumed unavailable", [s["code"] for s in list_sections()])
         section_rows = list_sections()
         selected_section = st.selectbox("Section to congest", ["No extra congestion"]+[s["code"] for s in section_rows])
@@ -914,7 +975,7 @@ def _render_datasets():
         hide_index=True, width="stretch")
     st.dataframe(preview["frames"]["trains.csv"].head(10), hide_index=True, width="stretch")
     if "synthetic_congestion_training.csv" not in preview["frames"]:
-        st.info("No model-training CSV was included. The app will use its built-in generated-data model.")
+        st.info("No model-training CSV was included. Congestion will be estimated from the uploaded reservations, schedules, train delays, section capacities, and weather records.")
     confirmation_key = hashlib.sha256(payload).hexdigest()[:16]
     confirmed = st.checkbox("I understand this replaces the active application dataset.", key=f"confirm-dataset-replacement-{confirmation_key}")
     if st.button("Apply dataset to all pages", type="primary", disabled=not confirmed):

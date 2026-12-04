@@ -173,7 +173,7 @@ def list_schedules():
             .outerjoin(Platform, Schedule.platform_id == Platform.id)
             .order_by(Schedule.scheduled_arrival)).all()
         return [{"id": s.id, "train_id": s.train_id, "train": number, "train_name": name,
-            "station": station, "platform_id": s.platform_id, "platform": platform_number,
+            "station_id": s.station_id, "station": station, "platform_id": s.platform_id, "platform": platform_number,
             "arrival": s.scheduled_arrival, "departure": s.scheduled_departure,
             "dwell_minutes": s.dwell_minutes} for s, number, name, station, platform_number in rows]
 

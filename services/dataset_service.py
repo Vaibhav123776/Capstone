@@ -89,7 +89,7 @@ def dataset_bundle(frames=None):
     with ZipFile(buffer,"w",ZIP_DEFLATED) as archive:
         for filename,frame in frames.items():
             archive.writestr(filename,frame.to_csv(index=False))
-        archive.writestr("README.txt", "Bundle contents reflect the records in the included CSV files. The built-in sample bundle contains simulated examples.\nFor upload, keep the six operational CSV filenames and headers unchanged. The optional synthetic_congestion_training.csv supplies labeled data for the congestion model; without it, the app uses its built-in demonstration model.\n")
+        archive.writestr("README.txt", "Bundle contents reflect the records in the included CSV files. The built-in sample bundle contains simulated examples.\nFor upload, keep the six operational CSV filenames and headers unchanged. The optional synthetic_congestion_training.csv supplies labeled data for the congestion model; without it, congestion is estimated from the uploaded reservation, schedule, train-delay, capacity, and weather records.\n")
     return buffer.getvalue()
 
 
